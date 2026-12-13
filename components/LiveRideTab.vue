@@ -613,12 +613,12 @@ onUnmounted(() => {
               <span class="m-val">{{ fmtDuration(totalSec) }}</span>
             </div>
             <div class="metric big">
-              <span class="m-lbl">距離</span>
-              <span class="m-val">{{ fmtDistanceKm(distanceM) }}<small>km</small></span>
-            </div>
-            <div class="metric big">
               <span class="m-lbl">即時</span>
               <span class="m-val">{{ currentSpeedKmh.toFixed(1) }}<small>km/h</small></span>
+            </div>
+            <div class="metric big">
+              <span class="m-lbl">距離</span>
+              <span class="m-val">{{ fmtDistanceKm(distanceM) }}<small>km</small></span>
             </div>
           </div>
 
