@@ -3,8 +3,9 @@ import { ref, onMounted, watch } from 'vue'
 import LiveRideTab from './components/LiveRideTab.vue'
 import HistoryTab from './components/HistoryTab.vue'
 import ImportGpxTab from './components/ImportGpxTab.vue'
+import StatsTab from './components/StatsTab.vue'
 
-const tab = ref<'live' | 'history' | 'import'>('live')
+const tab = ref<'live' | 'history' | 'import' | 'stats'>('live')
 const isRecording = ref(false)
 const meId = ref<number | null>(null)
 const meRole = ref<string | null>(null)
@@ -57,6 +58,9 @@ onMounted(async () => {
       <button :class="['tab', { active: tab === 'import' }]" @click="tab = 'import'">
         <span>⬆</span> 匯入 GPX
       </button>
+      <button :class="['tab', { active: tab === 'stats' }]" @click="tab = 'stats'">
+        <span>📈</span> 成長曲線
+      </button>
     </nav>
 
     <div
@@ -89,6 +93,11 @@ onMounted(async () => {
       @imported="onRideSavedOrImported"
       @toast="onToast"
     />
+    <StatsTab
+      v-if="tab === 'stats'"
+      @open-ride="onRideSavedOrImported"
+      @toast="onToast"
+    />
   </div>
 </template>
 
@@ -102,7 +111,8 @@ onMounted(async () => {
   width: 100%;
   touch-action: manipulation;
 }
-.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.tabs { display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
 .tab {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 7px 12px;
@@ -112,12 +122,14 @@ onMounted(async () => {
   border-radius: var(--r-sm);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background .14s, color .14s, border-color .14s;
 }
 @media (max-width: 767px) {
   .cyc { gap: 7px; }
-  .tabs { gap: 5px; }
-  .tab { padding: 5px 10px; font-size: 11.5px; gap: 5px; }
+  .tabs { gap: 4px; }
+  .tab { padding: 5px 8px; font-size: 11px; gap: 4px; }
 }
 .tab:hover { background: rgba(255,255,255,.07); color: var(--tx-1); }
 .tab.active { background: var(--tx-1); color: #000; border-color: var(--tx-1); font-weight: 600; }
