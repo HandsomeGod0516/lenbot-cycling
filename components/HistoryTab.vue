@@ -75,12 +75,12 @@ async function openRide(id: number) {
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const d = await r.json()
     selectedRide.value = d.ride
+    detailLoading.value = false
     await nextTick()
     await renderDetailMap()
   } catch (e: any) {
-    emit('toast', { type: 'err', msg: e?.message || '讀取路線失敗' })
-  } finally {
     detailLoading.value = false
+    emit('toast', { type: 'err', msg: e?.message || '讀取路線失敗' })
   }
 }
 
@@ -89,6 +89,14 @@ async function renderDetailMap() {
   if (!ride || !detailMapEl.value) return
   if (!LMod) LMod = await import('leaflet')
   const L = LMod
+
+  // 若 DOM 節點曾被重建（例如切換篩選或重載），先清掉舊的 Leaflet 實例
+  if (map && map.getContainer() !== detailMapEl.value) {
+    map.remove()
+    map = null
+    tileLayer = null
+    routeLayerGroup = null
+  }
 
   if (!map) {
     map = L.map(detailMapEl.value, { zoomControl: false })
@@ -119,7 +127,14 @@ async function renderDetailMap() {
     radius: 7, color: '#fff', weight: 2, fillColor: '#f97316', fillOpacity: 1,
   }).bindTooltip('終點').addTo(routeLayerGroup!)
 
-  map.fitBounds(line.getBounds(), { padding: [36, 36] })
+  const bounds = line.getBounds()
+  map.fitBounds(bounds, { padding: [36, 36] })
+  // 確保手機版面計算完成後重新校準地圖尺寸與視野
+  requestAnimationFrame(() => {
+    if (!map) return
+    map.invalidateSize()
+    map.fitBounds(bounds, { padding: [36, 36] })
+  })
 }
 
 function applyTileLayer(theme: MapTheme) {
@@ -235,7 +250,7 @@ async function deleteRide(id: number, title: string) {
     rides.value = rides.value.filter(x => x.id !== id)
     if (selectedRide.value?.id === id) {
       selectedRide.value = null
-      if (map) { map.remove(); map = null; routeLayerGroup = null }
+      if (map) { map.remove(); map = null; tileLayer = null; routeLayerGroup = null }
       if (rides.value.length > 0) await openRide(rides.value[0]!.id)
     }
     emit('toast', { type: 'ok', msg: `✓ 已刪除「${title}」` })
@@ -324,8 +339,8 @@ onUnmounted(() => {
 
       <!-- 右：路線地圖與詳情 -->
       <div class="detail-col">
-        <div v-if="detailLoading" class="empty">載入路線地圖中…</div>
-        <div v-else-if="selectedRide" class="detail-card">
+        <div v-if="detailLoading && !selectedRide" class="empty">載入路線地圖中…</div>
+        <div v-else-if="selectedRide" :class="['detail-card', { 'is-loading': detailLoading }]">
           <div class="detail-head">
             <div class="dh-left">
               <p class="kicker">{{ selectedRide.rider_name }} · {{ fmtDateTime(selectedRide.started_at) }}</p>
@@ -475,7 +490,9 @@ onUnmounted(() => {
   border: 1px solid rgba(255,255,255,.14);
   border-radius: var(--r-md);
   overflow: hidden;
+  transition: opacity .15s;
 }
+.detail-card.is-loading { opacity: .65; }
 .detail-head {
   position: relative;
   z-index: 10;
