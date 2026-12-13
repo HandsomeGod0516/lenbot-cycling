@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import 'leaflet/dist/leaflet.css'
 import type { DraftRide, MapTheme, RoutePoint } from '../types'
 import { haversineMeters, fmtDuration, fmtDistanceKm, defaultRideTitle, MAP_THEMES } from '../utils'
+import { BleCadenceClient, isWebBluetoothSupported } from '../bleCadence'
 
 const props = defineProps<{ visible?: boolean }>()
 
@@ -29,6 +30,62 @@ const gpsError = ref('')
 const wakeLockActive = ref(false)
 const points = ref<RoutePoint[]>([])
 const followMe = ref(true)
+
+// BLE 藍牙踏頻感測器（標準 CSC 0x1816，相容 Magene S3+ / S314 等）
+const bleSupported = ref(false)
+const bleConnected = ref(false)
+const bleConnecting = ref(false)
+const bleDeviceName = ref('')
+const bleBattery = ref<number | null>(null)
+const currentCadence = ref(0)
+const maxCadence = ref(0)
+const cadenceSum = ref(0)
+const cadenceSamples = ref(0)
+
+const bleClient = new BleCadenceClient({
+  onRpm: (rpm) => {
+    currentCadence.value = rpm
+    if (status.value === 'recording' && rpm > 0) {
+      cadenceSum.value += rpm
+      cadenceSamples.value += 1
+      if (rpm > maxCadence.value) maxCadence.value = rpm
+    }
+  },
+  onBattery: (pct) => { bleBattery.value = pct },
+  onStatus: ({ connected, deviceName }) => {
+    const wasConnected = bleConnected.value
+    bleConnected.value = connected
+    bleDeviceName.value = deviceName
+    if (wasConnected && !connected) {
+      emit('toast', { type: 'err', msg: '藍牙踏頻感測器已斷線' })
+    }
+  },
+  onError: (msg) => {
+    emit('toast', { type: 'err', msg })
+  },
+})
+
+const avgCadence = computed(() => (cadenceSamples.value > 0 ? Math.round(cadenceSum.value / cadenceSamples.value) : 0))
+const showCadenceSlot = computed(() => bleConnected.value || maxCadence.value > 0)
+
+async function toggleBle() {
+  if (bleConnected.value) {
+    bleConnected.value = false // 避免主動斷線跳出異常斷線提示
+    bleClient.disconnect()
+    emit('toast', { type: 'ok', msg: '已中斷藍牙踏頻感測器' })
+    return
+  }
+  if (bleConnecting.value) return
+  bleConnecting.value = true
+  try {
+    const ok = await bleClient.connect()
+    if (ok) {
+      emit('toast', { type: 'ok', msg: `⚡ 已連線踏頻器：${bleDeviceName.value}（轉動曲柄即可顯示即時 RPM）` })
+    }
+  } finally {
+    bleConnecting.value = false
+  }
+}
 
 // 儲存彈窗
 const saveOpen = ref(false)
@@ -111,6 +168,20 @@ function restorePendingDraft() {
   elevationGainM.value = d.elevationGainM
   lastEleRef.value = d.lastEleRef
   points.value = d.points
+  let cSum = 0
+  let cCnt = 0
+  let cMax = 0
+  for (const pt of d.points) {
+    const c = pt[4]
+    if (typeof c === 'number' && c > 0) {
+      cSum += c
+      cCnt += 1
+      if (c > cMax) cMax = c
+    }
+  }
+  cadenceSum.value = cSum
+  cadenceSamples.value = cCnt
+  maxCadence.value = cMax
   status.value = 'paused'
   pendingDraft.value = null
   redrawRoute(true)
@@ -275,10 +346,11 @@ function onGpsPosition(pos: GeolocationPosition) {
 
   const now = pos.timestamp || Date.now()
   const ele = alt !== null && Number.isFinite(alt) ? Math.round(alt * 10) / 10 : null
+  const cad = bleConnected.value ? currentCadence.value : null
   const last = points.value[points.value.length - 1]
 
   if (!last) {
-    points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now])
+    points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now, cad])
     if (ele !== null) lastEleRef.value = ele
     redrawRoute(false)
     persistDraft()
@@ -319,7 +391,7 @@ function onGpsPosition(pos: GeolocationPosition) {
     }
   }
 
-  points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now])
+  points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now, cad])
   if (routeLine) routeLine.addLatLng([lat, lng])
   persistDraft()
 }
@@ -355,6 +427,9 @@ function startRide() {
     maxSpeedKmh.value = 0
     elevationGainM.value = 0
     lastEleRef.value = null
+    maxCadence.value = 0
+    cadenceSum.value = 0
+    cadenceSamples.value = 0
     points.value = []
     redrawRoute(false)
     clearDraft()
@@ -441,12 +516,16 @@ function resetRide(silent = false) {
   maxSpeedKmh.value = 0
   elevationGainM.value = 0
   lastEleRef.value = null
+  maxCadence.value = 0
+  cadenceSum.value = 0
+  cadenceSamples.value = 0
   points.value = []
   redrawRoute(false)
   clearDraft()
 }
 
 onMounted(() => {
+  bleSupported.value = isWebBluetoothSupported()
   loadSavedDraft()
   initMap()
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -456,6 +535,8 @@ onUnmounted(() => {
   if (tickTimer) clearInterval(tickTimer)
   stopWatch()
   releaseWakeLock()
+  bleConnected.value = false
+  bleClient.disconnect()
   document.removeEventListener('visibilitychange', onVisibilityChange)
   if (map) { map.remove(); map = null }
 })
@@ -508,7 +589,23 @@ onUnmounted(() => {
         <div class="hud-card">
           <div class="hud-head">
             <span class="kicker">LIVE TELEMETRY · {{ points.length }} pts</span>
-            <span v-if="wakeLockActive" class="wake-badge" title="螢幕已防休眠">☀ 常亮中</span>
+            <div class="hud-badges">
+              <span v-if="wakeLockActive" class="wake-badge" title="螢幕已防休眠">☀ 常亮</span>
+              <button
+                type="button"
+                :class="['ble-btn', { connected: bleConnected, unsupported: !bleSupported && !bleConnected }]"
+                :disabled="bleConnecting"
+                :title="bleConnected ? '點擊中斷踏頻感測器' : '連線藍牙踏頻感測器（Magene S3+ / S314 等標準 BLE CSC）'"
+                @click="toggleBle"
+              >
+                <span class="ble-dot" />
+                <template v-if="bleConnecting">連線中…</template>
+                <template v-else-if="bleConnected">
+                  {{ bleDeviceName }}<template v-if="bleBattery !== null"> · {{ bleBattery }}%</template>
+                </template>
+                <template v-else>⚡ 連踏頻</template>
+              </button>
+            </div>
           </div>
 
           <div class="hud-primary">
@@ -531,7 +628,11 @@ onUnmounted(() => {
               <span class="m-lbl">均速</span>
               <span class="m-val">{{ avgSpeedKmh.toFixed(1) }}<small>km/h</small></span>
             </div>
-            <div class="metric">
+            <div v-if="showCadenceSlot" class="metric cadence">
+              <span class="m-lbl">踏頻</span>
+              <span class="m-val">{{ currentCadence }}<small>rpm</small></span>
+            </div>
+            <div v-else class="metric">
               <span class="m-lbl">極速</span>
               <span class="m-val">{{ maxSpeedKmh.toFixed(1) }}<small>km/h</small></span>
             </div>
@@ -558,7 +659,7 @@ onUnmounted(() => {
         </div>
 
         <p class="tip">
-          💡 網頁版建議架在車把上保持畫面開啟（系統已自動啟用防休眠）；若習慣把手機放口袋鎖屏，可用手錶/碼錶錄完後切到「⬆ 匯入 GPX」一鍵匯入。
+          💡 網頁版建議架在車把上保持畫面開啟（系統已自動啟用防休眠）；搭配藍牙踏頻器（如 Magene S3+ / S314 綠燈踏頻模式）點上方「⚡ 連踏頻」即可直連（iPhone 請用免費的 Bluefy 瀏覽器開啟本站；Android 用 Chrome）。
         </p>
       </div>
     </div>
@@ -581,6 +682,7 @@ onUnmounted(() => {
               <span><strong>{{ fmtDuration(totalSec) }}</strong></span>
               <span>均速 <strong>{{ avgSpeedKmh.toFixed(1) }}</strong> km/h</span>
               <span>爬升 <strong>{{ Math.round(elevationGainM) }}</strong> m</span>
+              <span v-if="avgCadence > 0">均踏頻 <strong>{{ avgCadence }}</strong> rpm</span>
             </div>
 
             <label class="field">
@@ -732,8 +834,9 @@ onUnmounted(() => {
   padding: 14px 16px;
   display: flex; flex-direction: column; gap: 10px;
 }
-.hud-head { display: flex; align-items: center; justify-content: space-between; }
-.kicker { font-size: 10px; letter-spacing: .2em; color: rgba(255,255,255,.52); margin: 0; font-weight: 600; }
+.hud-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hud-badges { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.kicker { font-size: 10px; letter-spacing: .2em; color: rgba(255,255,255,.52); margin: 0; font-weight: 600; white-space: nowrap; }
 .wake-badge {
   font-size: 10.5px;
   padding: 2px 7px;
@@ -741,7 +844,50 @@ onUnmounted(() => {
   background: rgba(0,209,138,.14);
   border: 1px solid rgba(0,209,138,.4);
   color: #34d399;
+  white-space: nowrap;
 }
+.ble-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  background: rgba(56, 189, 248, .12);
+  border: 1px solid rgba(56, 189, 248, .42);
+  color: #7dd3fc;
+  white-space: nowrap;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.ble-btn:hover:not(:disabled) { background: rgba(56, 189, 248, .22); color: #bae6fd; }
+.ble-btn:disabled { opacity: .6; cursor: wait; }
+.ble-btn.unsupported {
+  background: rgba(255,255,255,.05);
+  border-color: rgba(255,255,255,.18);
+  color: rgba(255,255,255,.65);
+}
+.ble-btn.connected {
+  background: rgba(56, 189, 248, .2);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+.ble-dot {
+  width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+  background: rgba(125, 211, 252, .55);
+}
+.ble-btn.connected .ble-dot {
+  background: #38bdf8;
+  box-shadow: 0 0 6px #38bdf8;
+}
+.metric.cadence {
+  border-color: rgba(56, 189, 248, .38);
+  background: rgba(56, 189, 248, .06);
+}
+.metric.cadence .m-lbl { color: #7dd3fc; }
+.metric.cadence .m-val { color: #38bdf8; }
 
 .hud-primary {
   display: grid;

@@ -66,7 +66,7 @@ export const MAP_THEMES: Record<MapTheme, { label: string; url: string; attribut
   },
 }
 
-/** 將單筆騎乘紀錄匯出成標準 GPX 1.1 檔案內容 */
+/** 將單筆騎乘紀錄匯出成標準 GPX 1.1 檔案內容（含踏頻 gpxtpx:cad） */
 export function buildGpxXml(ride: RideDetail): string {
   const esc = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -74,12 +74,13 @@ export function buildGpxXml(ride: RideDetail): string {
     .map((p: RoutePoint) => {
       const ele = p[2] !== null ? `<ele>${p[2]}</ele>` : ''
       const time = p[3] !== null ? `<time>${new Date(p[3]).toISOString()}</time>` : ''
-      return `      <trkpt lat="${p[0]}" lon="${p[1]}">${ele}${time}</trkpt>`
+      const cad = p[4] != null ? `<extensions><gpxtpx:TrackPointExtension><gpxtpx:cad>${p[4]}</gpxtpx:cad></gpxtpx:TrackPointExtension></extensions>` : ''
+      return `      <trkpt lat="${p[0]}" lon="${p[1]}">${ele}${time}${cad}</trkpt>`
     })
     .join('\n')
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="LenBot Cycling" xmlns="http://www.topografix.com/GPX/1/1">
+<gpx version="1.1" creator="LenBot Cycling" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
   <metadata>
     <name>${esc(ride.title)}</name>
     <time>${new Date(ride.started_at).toISOString()}</time>
