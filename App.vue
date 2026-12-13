@@ -96,7 +96,7 @@ onMounted(async () => {
 .cyc {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   max-width: 1600px;
   margin: 0 auto;
   width: 100%;
@@ -104,15 +104,20 @@ onMounted(async () => {
 }
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 .tab {
-  display: inline-flex; align-items: center; gap: 8px;
-  padding: 10px 16px;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 12px;
   background: #121212;
   color: rgba(255,255,255,.76);
   border: 1px solid rgba(255,255,255,.14);
   border-radius: var(--r-sm);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
   transition: background .14s, color .14s, border-color .14s;
+}
+@media (max-width: 767px) {
+  .cyc { gap: 7px; }
+  .tabs { gap: 5px; }
+  .tab { padding: 5px 10px; font-size: 11.5px; gap: 5px; }
 }
 .tab:hover { background: rgba(255,255,255,.07); color: var(--tx-1); }
 .tab.active { background: var(--tx-1); color: #000; border-color: var(--tx-1); font-weight: 600; }

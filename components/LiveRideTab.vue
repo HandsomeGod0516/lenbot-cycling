@@ -506,7 +506,7 @@ onUnmounted(() => {
       <div class="hud-col">
         <div class="hud-card">
           <div class="hud-head">
-            <span class="kicker">LIVE TELEMETRY</span>
+            <span class="kicker">LIVE TELEMETRY · {{ points.length }} pts</span>
             <span v-if="wakeLockActive" class="wake-badge" title="螢幕已防休眠">☀ 常亮中</span>
           </div>
 
@@ -523,11 +523,11 @@ onUnmounted(() => {
 
           <div class="hud-sub">
             <div class="metric">
-              <span class="m-lbl">即時時速</span>
+              <span class="m-lbl">即時</span>
               <span class="m-val">{{ currentSpeedKmh.toFixed(1) }}<small>km/h</small></span>
             </div>
             <div class="metric">
-              <span class="m-lbl">平均時速</span>
+              <span class="m-lbl">均速</span>
               <span class="m-val">{{ avgSpeedKmh.toFixed(1) }}<small>km/h</small></span>
             </div>
             <div class="metric">
@@ -535,14 +535,10 @@ onUnmounted(() => {
               <span class="m-val">{{ maxSpeedKmh.toFixed(1) }}<small>km/h</small></span>
             </div>
             <div class="metric">
-              <span class="m-lbl">累計爬升</span>
+              <span class="m-lbl">爬升</span>
               <span class="m-val">{{ Math.round(elevationGainM) }}<small>m</small></span>
             </div>
           </div>
-
-          <p class="hud-foot">
-            已記錄 <strong>{{ points.length }}</strong> 個軌跡點 · 自動本機暫存防斷網
-          </p>
         </div>
 
         <div class="controls">
@@ -703,7 +699,13 @@ onUnmounted(() => {
   color: rgba(255, 255, 255, .75);
 }
 @media (max-width: 767px) {
-  .map-canvas { height: 310px; }
+  .live-wrap { gap: 8px; }
+  .live-grid { gap: 8px; }
+  .map-topbar { padding: 6px 8px; gap: 6px; }
+  .gps-pill { padding: 3px 8px; font-size: 10.5px; }
+  .theme-btn { padding: 3px 7px; font-size: 10.5px; }
+  .locate-btn { width: 26px; height: 26px; font-size: 13px; }
+  .map-canvas { height: clamp(190px, 30dvh, 250px); }
 }
 .gps-err {
   margin: 0;
@@ -715,19 +717,19 @@ onUnmounted(() => {
 }
 
 /* HUD */
-.hud-col { display: flex; flex-direction: column; gap: 12px; }
+.hud-col { display: flex; flex-direction: column; gap: 10px; }
 .hud-card {
   background: #121212;
   border: 1px solid rgba(255,255,255,.14);
   border-radius: var(--r-md);
-  padding: 16px 18px;
-  display: flex; flex-direction: column; gap: 14px;
+  padding: 14px 16px;
+  display: flex; flex-direction: column; gap: 10px;
 }
 .hud-head { display: flex; align-items: center; justify-content: space-between; }
-.kicker { font-size: 10.5px; letter-spacing: .24em; color: rgba(255,255,255,.55); margin: 0; font-weight: 600; }
+.kicker { font-size: 10px; letter-spacing: .2em; color: rgba(255,255,255,.52); margin: 0; font-weight: 600; }
 .wake-badge {
-  font-size: 11px;
-  padding: 2px 8px;
+  font-size: 10.5px;
+  padding: 2px 7px;
   border-radius: 999px;
   background: rgba(0,209,138,.14);
   border: 1px solid rgba(0,209,138,.4);
@@ -737,7 +739,7 @@ onUnmounted(() => {
 .hud-primary {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 8px;
 }
 .hud-sub {
   display: grid;
@@ -748,30 +750,28 @@ onUnmounted(() => {
   background: #090909;
   border: 1px solid rgba(255,255,255,.10);
   border-radius: var(--r-sm);
-  padding: 10px 12px;
-  display: flex; flex-direction: column; gap: 4px;
+  padding: 9px 11px;
+  display: flex; flex-direction: column; gap: 3px;
 }
-.metric.big { padding: 14px 12px; }
-.m-lbl { font-size: 11px; color: rgba(255,255,255,.62); letter-spacing: .08em; }
+.metric.big { padding: 11px 12px; }
+.m-lbl { font-size: 10.5px; color: rgba(255,255,255,.60); letter-spacing: .06em; }
 .m-val {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
   color: var(--tx-1);
   line-height: 1.1;
 }
-.metric.big .m-val { font-size: 26px; }
-.m-val small { font-size: 11px; font-weight: 400; color: rgba(255,255,255,.58); margin-left: 4px; }
-.hud-foot { margin: 0; font-size: 12px; color: rgba(255,255,255,.55); }
-.hud-foot strong { color: var(--tx-1); font-family: 'JetBrains Mono', ui-monospace, monospace; }
+.metric.big .m-val { font-size: 22px; }
+.m-val small { font-size: 10.5px; font-weight: 400; color: rgba(255,255,255,.55); margin-left: 3px; }
 
 .controls { display: flex; gap: 8px; flex-wrap: wrap; }
 .ctrl-btn {
   flex: 1;
   min-width: 110px;
-  height: 48px;
+  height: 44px;
   border-radius: var(--r-md);
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
   letter-spacing: .04em;
   transition: opacity .12s, transform .05s;
@@ -780,7 +780,22 @@ onUnmounted(() => {
 .ctrl-btn.start { background: var(--success); color: #000; }
 .ctrl-btn.pause { background: #fbbf24; color: #000; }
 .ctrl-btn.finish { background: var(--tx-1); color: #000; }
-.ctrl-btn.discard { flex: 0 0 auto; padding: 0 16px; background: rgba(255,77,79,.12); border: 1px solid rgba(255,77,79,.4); color: #ff8a8b; }
+.ctrl-btn.discard { flex: 0 0 auto; padding: 0 14px; background: rgba(255,77,79,.12); border: 1px solid rgba(255,77,79,.4); color: #ff8a8b; }
+
+@media (max-width: 767px) {
+  .hud-col { gap: 8px; }
+  .hud-card { padding: 9px 10px; gap: 6px; }
+  .hud-primary { gap: 6px; }
+  .metric.big { padding: 7px 10px; gap: 2px; }
+  .metric.big .m-val { font-size: 19px; }
+  .hud-sub { grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .hud-sub .metric { padding: 6px 4px; align-items: center; text-align: center; gap: 2px; }
+  .hud-sub .m-lbl { font-size: 9.5px; }
+  .hud-sub .m-val { font-size: 13.5px; }
+  .hud-sub .m-val small { display: block; margin-left: 0; margin-top: 1px; font-size: 9px; }
+  .ctrl-btn { height: 42px; font-size: 14px; }
+  .tip { font-size: 11px; padding: 7px 10px; }
+}
 
 .tip {
   margin: 0;
