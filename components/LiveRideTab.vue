@@ -66,7 +66,6 @@ const bleClient = new BleCadenceClient({
 })
 
 const avgCadence = computed(() => (cadenceSamples.value > 0 ? Math.round(cadenceSum.value / cadenceSamples.value) : 0))
-const showCadenceSlot = computed(() => bleConnected.value || maxCadence.value > 0)
 
 async function toggleBle() {
   if (bleConnected.value) {
@@ -617,22 +616,22 @@ onUnmounted(() => {
               <span class="m-lbl">距離</span>
               <span class="m-val">{{ fmtDistanceKm(distanceM) }}<small>km</small></span>
             </div>
+            <div class="metric big">
+              <span class="m-lbl">即時</span>
+              <span class="m-val">{{ currentSpeedKmh.toFixed(1) }}<small>km/h</small></span>
+            </div>
           </div>
 
           <div class="hud-sub">
-            <div class="metric">
-              <span class="m-lbl">即時</span>
-              <span class="m-val">{{ currentSpeedKmh.toFixed(1) }}<small>km/h</small></span>
+            <div :class="['metric', bleConnected || currentCadence > 0 ? 'cadence' : 'cadence-idle']">
+              <span class="m-lbl">踏頻</span>
+              <span class="m-val">{{ bleConnected || currentCadence > 0 ? currentCadence : '--' }}<small>rpm</small></span>
             </div>
             <div class="metric">
               <span class="m-lbl">均速</span>
               <span class="m-val">{{ avgSpeedKmh.toFixed(1) }}<small>km/h</small></span>
             </div>
-            <div v-if="showCadenceSlot" class="metric cadence">
-              <span class="m-lbl">踏頻</span>
-              <span class="m-val">{{ currentCadence }}<small>rpm</small></span>
-            </div>
-            <div v-else class="metric">
+            <div class="metric">
               <span class="m-lbl">極速</span>
               <span class="m-val">{{ maxSpeedKmh.toFixed(1) }}<small>km/h</small></span>
             </div>
@@ -883,16 +882,18 @@ onUnmounted(() => {
   box-shadow: 0 0 6px #38bdf8;
 }
 .metric.cadence {
-  border-color: rgba(56, 189, 248, .38);
-  background: rgba(56, 189, 248, .06);
+  border-color: rgba(56, 189, 248, .42);
+  background: rgba(56, 189, 248, .08);
 }
 .metric.cadence .m-lbl { color: #7dd3fc; }
 .metric.cadence .m-val { color: #38bdf8; }
+.metric.cadence-idle .m-lbl { color: rgba(125, 211, 252, .72); }
+.metric.cadence-idle .m-val { color: rgba(255, 255, 255, .45); }
 
 .hud-primary {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: 1.2fr 1fr 1fr;
+  gap: 7px;
 }
 .hud-sub {
   display: grid;
@@ -900,13 +901,14 @@ onUnmounted(() => {
   gap: 8px;
 }
 .metric {
+  min-width: 0;
   background: #090909;
   border: 1px solid rgba(255,255,255,.10);
   border-radius: var(--r-sm);
   padding: 9px 11px;
   display: flex; flex-direction: column; gap: 3px;
 }
-.metric.big { padding: 11px 12px; }
+.metric.big { padding: 10px 10px; }
 .m-lbl { font-size: 10.5px; color: rgba(255,255,255,.60); letter-spacing: .06em; }
 .m-val {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
@@ -914,9 +916,10 @@ onUnmounted(() => {
   font-weight: 600;
   color: var(--tx-1);
   line-height: 1.1;
+  white-space: nowrap;
 }
-.metric.big .m-val { font-size: 22px; }
-.m-val small { font-size: 10.5px; font-weight: 400; color: rgba(255,255,255,.55); margin-left: 3px; }
+.metric.big .m-val { font-size: 19px; }
+.m-val small { font-size: 10px; font-weight: 400; color: rgba(255,255,255,.55); margin-left: 2px; }
 
 .controls { display: flex; gap: 8px; flex-wrap: wrap; }
 .ctrl-btn {
@@ -938,10 +941,11 @@ onUnmounted(() => {
 @media (max-width: 767px) {
   .hud-col { gap: 10px; }
   .hud-card { padding: 12px 12px; gap: 8px; }
-  .hud-primary { gap: 8px; }
-  .metric.big { padding: 10px 12px; gap: 4px; }
-  .metric.big .m-lbl { font-size: 11px; }
-  .metric.big .m-val { font-size: 25px; }
+  .hud-primary { grid-template-columns: 1.24fr 1fr 1fr; gap: 6px; }
+  .metric.big { padding: 9px 6px; gap: 3px; align-items: center; text-align: center; }
+  .metric.big .m-lbl { font-size: 10.5px; }
+  .metric.big .m-val { font-size: clamp(16px, 4.4vw, 20px); }
+  .metric.big .m-val small { font-size: 9.5px; }
   .hud-sub { grid-template-columns: repeat(4, 1fr); gap: 6px; }
   .hud-sub .metric { padding: 9px 4px; align-items: center; text-align: center; gap: 3px; }
   .hud-sub .m-lbl { font-size: 10.5px; }
