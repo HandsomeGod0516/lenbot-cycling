@@ -700,12 +700,12 @@ onUnmounted(() => {
 }
 @media (max-width: 767px) {
   .live-wrap { gap: 8px; }
-  .live-grid { gap: 8px; }
+  .live-grid { gap: 10px; }
   .map-topbar { padding: 6px 8px; gap: 6px; }
   .gps-pill { padding: 3px 8px; font-size: 10.5px; }
   .theme-btn { padding: 3px 7px; font-size: 10.5px; }
   .locate-btn { width: 26px; height: 26px; font-size: 13px; }
-  .map-canvas { height: clamp(190px, 30dvh, 250px); }
+  .map-canvas { height: clamp(270px, 42dvh, 390px); }
 }
 .gps-err {
   margin: 0;
@@ -783,18 +783,19 @@ onUnmounted(() => {
 .ctrl-btn.discard { flex: 0 0 auto; padding: 0 14px; background: rgba(255,77,79,.12); border: 1px solid rgba(255,77,79,.4); color: #ff8a8b; }
 
 @media (max-width: 767px) {
-  .hud-col { gap: 8px; }
-  .hud-card { padding: 9px 10px; gap: 6px; }
-  .hud-primary { gap: 6px; }
-  .metric.big { padding: 7px 10px; gap: 2px; }
-  .metric.big .m-val { font-size: 19px; }
-  .hud-sub { grid-template-columns: repeat(4, 1fr); gap: 5px; }
-  .hud-sub .metric { padding: 6px 4px; align-items: center; text-align: center; gap: 2px; }
-  .hud-sub .m-lbl { font-size: 9.5px; }
-  .hud-sub .m-val { font-size: 13.5px; }
-  .hud-sub .m-val small { display: block; margin-left: 0; margin-top: 1px; font-size: 9px; }
-  .ctrl-btn { height: 42px; font-size: 14px; }
-  .tip { font-size: 11px; padding: 7px 10px; }
+  .hud-col { gap: 10px; }
+  .hud-card { padding: 12px 12px; gap: 8px; }
+  .hud-primary { gap: 8px; }
+  .metric.big { padding: 10px 12px; gap: 4px; }
+  .metric.big .m-lbl { font-size: 11px; }
+  .metric.big .m-val { font-size: 25px; }
+  .hud-sub { grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .hud-sub .metric { padding: 9px 4px; align-items: center; text-align: center; gap: 3px; }
+  .hud-sub .m-lbl { font-size: 10.5px; }
+  .hud-sub .m-val { font-size: 17px; }
+  .hud-sub .m-val small { display: block; margin-left: 0; margin-top: 2px; font-size: 9.5px; }
+  .ctrl-btn { height: 48px; font-size: 15.5px; }
+  .tip { font-size: 11px; padding: 8px 10px; }
 }
 
 .tip {
