@@ -17,6 +17,7 @@ const emit = defineEmits<{
 const rides = ref<RideSummary[]>([])
 const loading = ref(false)
 const mineOnly = ref(false)
+const expandedId = ref<number | null>(null)
 const selectedRide = ref<RideDetail | null>(null)
 const detailLoading = ref(false)
 const mapTheme = ref<MapTheme>('dark')
@@ -27,12 +28,31 @@ const editing = ref(false)
 const editTitle = ref('')
 const editNotes = ref('')
 
-// Leaflet
+// Leaflet（使用函式 ref 避免在 v-for 裡變成陣列）
 const detailMapEl = ref<HTMLElement | null>(null)
+const rideCardEls = new Map<number, HTMLElement>()
 let LMod: typeof import('leaflet') | null = null
 let map: import('leaflet').Map | null = null
 let tileLayer: import('leaflet').TileLayer | null = null
 let routeLayerGroup: import('leaflet').LayerGroup | null = null
+
+function setDetailMapEl(el: unknown) {
+  detailMapEl.value = (el as HTMLElement) || null
+}
+
+function setRideCardEl(id: number, el: unknown) {
+  if (el instanceof HTMLElement) rideCardEls.set(id, el)
+  else rideCardEls.delete(id)
+}
+
+function destroyMap() {
+  if (map) {
+    map.remove()
+    map = null
+  }
+  tileLayer = null
+  routeLayerGroup = null
+}
 
 const totalDistanceM = computed(() => rides.value.reduce((s, r) => s + (Number(r.distance_m) || 0), 0))
 const totalDurationSec = computed(() => rides.value.reduce((s, r) => s + (Number(r.duration_sec) || 0), 0))
@@ -51,9 +71,9 @@ async function loadRides() {
     const d = await r.json()
     rides.value = d.rides || []
     if (props.initialSelectId && rides.value.some(x => x.id === props.initialSelectId)) {
-      await openRide(props.initialSelectId)
-    } else if (!selectedRide.value && rides.value.length > 0) {
-      await openRide(rides.value[0]!.id)
+      await openRide(props.initialSelectId, false)
+    } else if (!expandedId.value && rides.value.length > 0) {
+      await openRide(rides.value[0]!.id, false)
     }
   } catch (e: any) {
     emit('toast', { type: 'err', msg: e?.message || '載入騎乘紀錄失敗' })
@@ -63,23 +83,45 @@ async function loadRides() {
 }
 
 watch(mineOnly, () => {
+  expandedId.value = null
   selectedRide.value = null
+  destroyMap()
   loadRides()
 })
 
-async function openRide(id: number) {
+function toggleRide(id: number) {
+  if (expandedId.value === id) {
+    expandedId.value = null
+    selectedRide.value = null
+    editing.value = false
+    destroyMap()
+    return
+  }
+  openRide(id, true)
+}
+
+async function openRide(id: number, scroll = false) {
+  destroyMap()
   editing.value = false
+  expandedId.value = id
+  selectedRide.value = null
   detailLoading.value = true
   try {
     const r = await fetch(`/api/cycling/rides/${id}`, { credentials: 'include' })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const d = await r.json()
+    if (expandedId.value !== id) return
     selectedRide.value = d.ride
     detailLoading.value = false
     await nextTick()
     await renderDetailMap()
+    if (scroll) {
+      requestAnimationFrame(() => {
+        rideCardEls.get(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      })
+    }
   } catch (e: any) {
-    detailLoading.value = false
+    if (expandedId.value === id) detailLoading.value = false
     emit('toast', { type: 'err', msg: e?.message || '讀取路線失敗' })
   }
 }
@@ -248,10 +290,11 @@ async function deleteRide(id: number, title: string) {
     const r = await fetch(`/api/cycling/rides/${id}`, { method: 'DELETE', credentials: 'include' })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     rides.value = rides.value.filter(x => x.id !== id)
-    if (selectedRide.value?.id === id) {
+    if (expandedId.value === id || selectedRide.value?.id === id) {
+      expandedId.value = null
       selectedRide.value = null
-      if (map) { map.remove(); map = null; tileLayer = null; routeLayerGroup = null }
-      if (rides.value.length > 0) await openRide(rides.value[0]!.id)
+      destroyMap()
+      if (rides.value.length > 0) await openRide(rides.value[0]!.id, false)
     }
     emit('toast', { type: 'ok', msg: `✓ 已刪除「${title}」` })
   } catch (e: any) {
@@ -273,9 +316,7 @@ function downloadGpx() {
 }
 
 onMounted(loadRides)
-onUnmounted(() => {
-  if (map) { map.remove(); map = null }
-})
+onUnmounted(destroyMap)
 </script>
 
 <template>
@@ -313,18 +354,20 @@ onUnmounted(() => {
       尚無騎乘紀錄。切到「🚴 即時騎乘」開始錄製，或到「⬆ 匯入 GPX」匯入路線！
     </div>
 
-    <div v-else class="hist-grid">
-      <!-- 左：騎乘清單 -->
-      <ul class="ride-list">
-        <li
-          v-for="r in rides"
-          :key="r.id"
-          :class="['ride-item', { active: selectedRide?.id === r.id }]"
-          @click="openRide(r.id)"
-        >
+    <ul v-else class="ride-list">
+      <li
+        v-for="r in rides"
+        :key="r.id"
+        :ref="(el) => setRideCardEl(r.id, el)"
+        :class="['ride-item', { active: expandedId === r.id }]"
+      >
+        <div class="ri-head" role="button" tabindex="0" @click="toggleRide(r.id)" @keydown.enter.prevent="toggleRide(r.id)">
           <div class="ri-top">
             <span class="ri-title">{{ r.title }}</span>
-            <span :class="['src-badge', r.source]">{{ r.source.toUpperCase() }}</span>
+            <div class="ri-right">
+              <span :class="['src-badge', r.source]">{{ r.source.toUpperCase() }}</span>
+              <span :class="['ri-chev', { open: expandedId === r.id }]" aria-hidden="true">▾</span>
+            </div>
           </div>
           <p class="ri-meta">{{ r.rider_name }} · {{ fmtDateTime(r.started_at) }}</p>
           <div class="ri-stats">
@@ -334,19 +377,13 @@ onUnmounted(() => {
             <span v-if="r.elevation_gain_m > 0">↗ {{ r.elevation_gain_m }}m</span>
             <span v-if="r.avg_cadence" class="cad-stat">⚡ <strong>{{ r.avg_cadence }}</strong> rpm</span>
           </div>
-        </li>
-      </ul>
+        </div>
 
-      <!-- 右：路線地圖與詳情 -->
-      <div class="detail-col">
-        <div v-if="detailLoading && !selectedRide" class="empty">載入路線地圖中…</div>
-        <div v-else-if="selectedRide" :class="['detail-card', { 'is-loading': detailLoading }]">
-          <div class="detail-head">
-            <div class="dh-left">
-              <p class="kicker">{{ selectedRide.rider_name }} · {{ fmtDateTime(selectedRide.started_at) }}</p>
-              <h3>{{ selectedRide.title }}</h3>
-            </div>
-            <div class="dh-actions">
+        <!-- 點擊後直接於下方展開地圖與詳細數據 -->
+        <div v-if="expandedId === r.id" class="ri-expand">
+          <div v-if="detailLoading" class="ri-loading">載入路線地圖中…</div>
+          <template v-else-if="selectedRide && selectedRide.id === r.id">
+            <div class="detail-bar">
               <div class="theme-group">
                 <button
                   v-for="(cfg, key) in MAP_THEMES"
@@ -356,69 +393,71 @@ onUnmounted(() => {
                   @click="mapTheme = key as MapTheme"
                 >{{ cfg.label }}</button>
               </div>
-              <button class="btn-ghost small" @click="downloadGpx">↓ GPX</button>
-              <button v-if="canEdit(selectedRide)" class="btn-ghost small" @click="startEdit">編輯</button>
-              <button v-if="canEdit(selectedRide)" class="btn-ghost small danger" @click="deleteRide(selectedRide.id, selectedRide.title)">刪除</button>
-            </div>
-          </div>
-
-          <div ref="detailMapEl" :class="['detail-map', { 'map-dark': mapTheme === 'dark' }]" />
-
-          <div class="detail-metrics">
-            <div><span class="dm-lbl">距離</span><strong>{{ fmtDistanceKm(selectedRide.distance_m) }} km</strong></div>
-            <div><span class="dm-lbl">時間</span><strong>{{ fmtDuration(selectedRide.duration_sec) }}</strong></div>
-            <div><span class="dm-lbl">平均時速</span><strong>{{ Number(selectedRide.avg_speed_kmh).toFixed(1) }} km/h</strong></div>
-            <div><span class="dm-lbl">最高時速</span><strong>{{ Number(selectedRide.max_speed_kmh).toFixed(1) }} km/h</strong></div>
-            <div><span class="dm-lbl">累計爬升</span><strong>{{ selectedRide.elevation_gain_m }} m</strong></div>
-            <div v-if="selectedRide.avg_cadence != null" class="dm-cad">
-              <span class="dm-lbl">平均 / 最高踏頻</span>
-              <strong>{{ selectedRide.avg_cadence }} / {{ selectedRide.max_cadence ?? selectedRide.avg_cadence }} rpm</strong>
-            </div>
-            <div v-else><span class="dm-lbl">軌跡點數</span><strong>{{ selectedRide.point_count }}</strong></div>
-          </div>
-
-          <!-- 海拔 / 踏頻曲線圖 -->
-          <div v-if="elevationChart || cadenceChart" class="ele-box">
-            <div class="ele-head">
-              <div class="chart-head-left">
-                <span class="kicker">
-                  {{ chartMode === 'cad' && cadenceChart ? 'CADENCE PROFILE' : 'ELEVATION PROFILE' }}
-                </span>
-                <div v-if="elevationChart && cadenceChart" class="chart-tabs">
-                  <button type="button" :class="['ct-btn', { active: chartMode === 'ele' }]" @click="chartMode = 'ele'">海拔</button>
-                  <button type="button" :class="['ct-btn cad', { active: chartMode === 'cad' }]" @click="chartMode = 'cad'">踏頻</button>
-                </div>
+              <div class="dh-actions">
+                <button type="button" class="btn-ghost small" @click="downloadGpx">↓ GPX</button>
+                <button v-if="canEdit(selectedRide)" type="button" class="btn-ghost small" @click="startEdit">編輯</button>
+                <button v-if="canEdit(selectedRide)" type="button" class="btn-ghost small danger" @click="deleteRide(selectedRide.id, selectedRide.title)">刪除</button>
               </div>
-              <span v-if="chartMode === 'cad' && cadenceChart" class="ele-range cad-range">
-                均 {{ cadenceChart.avg }} · 最高 {{ cadenceChart.max }} rpm
-              </span>
-              <span v-else-if="elevationChart" class="ele-range">
-                {{ elevationChart.min }}m – {{ elevationChart.max }}m
-              </span>
             </div>
-            <svg v-if="chartMode === 'cad' && cadenceChart" viewBox="0 0 400 88" preserveAspectRatio="none" class="ele-svg">
-              <polygon :points="cadenceChart.area" fill="rgba(56, 189, 248, 0.16)" />
-              <polyline :points="cadenceChart.line" fill="none" stroke="#38bdf8" stroke-width="2" />
-            </svg>
-            <svg v-else-if="elevationChart" viewBox="0 0 400 88" preserveAspectRatio="none" class="ele-svg">
-              <polygon :points="elevationChart.area" fill="rgba(0, 209, 138, 0.16)" />
-              <polyline :points="elevationChart.line" fill="none" stroke="#00d18a" stroke-width="2" />
-            </svg>
-          </div>
 
-          <!-- 備註或編輯表單 -->
-          <form v-if="editing" class="edit-form" @submit.prevent="saveEdit">
-            <input v-model="editTitle" type="text" maxlength="120" required placeholder="路線名稱" />
-            <textarea v-model="editNotes" rows="3" placeholder="騎乘備註…" />
-            <div class="ef-actions">
-              <button type="button" class="btn-ghost small" @click="editing = false">取消</button>
-              <button type="submit" class="btn-primary small">儲存變更</button>
+            <div :ref="setDetailMapEl" :class="['detail-map', { 'map-dark': mapTheme === 'dark' }]" />
+
+            <div class="detail-metrics">
+              <div><span class="dm-lbl">距離</span><strong>{{ fmtDistanceKm(selectedRide.distance_m) }} km</strong></div>
+              <div><span class="dm-lbl">時間</span><strong>{{ fmtDuration(selectedRide.duration_sec) }}</strong></div>
+              <div><span class="dm-lbl">平均時速</span><strong>{{ Number(selectedRide.avg_speed_kmh).toFixed(1) }} km/h</strong></div>
+              <div><span class="dm-lbl">最高時速</span><strong>{{ Number(selectedRide.max_speed_kmh).toFixed(1) }} km/h</strong></div>
+              <div><span class="dm-lbl">累計爬升</span><strong>{{ selectedRide.elevation_gain_m }} m</strong></div>
+              <div v-if="selectedRide.avg_cadence != null" class="dm-cad">
+                <span class="dm-lbl">平均 / 最高踏頻</span>
+                <strong>{{ selectedRide.avg_cadence }} / {{ selectedRide.max_cadence ?? selectedRide.avg_cadence }} rpm</strong>
+              </div>
+              <div v-else><span class="dm-lbl">軌跡點數</span><strong>{{ selectedRide.point_count }}</strong></div>
             </div>
-          </form>
-          <p v-else-if="selectedRide.notes" class="detail-notes">{{ selectedRide.notes }}</p>
+
+            <!-- 海拔 / 踏頻曲線圖 -->
+            <div v-if="elevationChart || cadenceChart" class="ele-box">
+              <div class="ele-head">
+                <div class="chart-head-left">
+                  <span class="kicker">
+                    {{ chartMode === 'cad' && cadenceChart ? 'CADENCE PROFILE' : 'ELEVATION PROFILE' }}
+                  </span>
+                  <div v-if="elevationChart && cadenceChart" class="chart-tabs">
+                    <button type="button" :class="['ct-btn', { active: chartMode === 'ele' }]" @click="chartMode = 'ele'">海拔</button>
+                    <button type="button" :class="['ct-btn cad', { active: chartMode === 'cad' }]" @click="chartMode = 'cad'">踏頻</button>
+                  </div>
+                </div>
+                <span v-if="chartMode === 'cad' && cadenceChart" class="ele-range cad-range">
+                  均 {{ cadenceChart.avg }} · 最高 {{ cadenceChart.max }} rpm
+                </span>
+                <span v-else-if="elevationChart" class="ele-range">
+                  {{ elevationChart.min }}m – {{ elevationChart.max }}m
+                </span>
+              </div>
+              <svg v-if="chartMode === 'cad' && cadenceChart" viewBox="0 0 400 88" preserveAspectRatio="none" class="ele-svg">
+                <polygon :points="cadenceChart.area" fill="rgba(56, 189, 248, 0.16)" />
+                <polyline :points="cadenceChart.line" fill="none" stroke="#38bdf8" stroke-width="2" />
+              </svg>
+              <svg v-else-if="elevationChart" viewBox="0 0 400 88" preserveAspectRatio="none" class="ele-svg">
+                <polygon :points="elevationChart.area" fill="rgba(0, 209, 138, 0.16)" />
+                <polyline :points="elevationChart.line" fill="none" stroke="#00d18a" stroke-width="2" />
+              </svg>
+            </div>
+
+            <!-- 備註或編輯表單 -->
+            <form v-if="editing" class="edit-form" @submit.prevent="saveEdit">
+              <input v-model="editTitle" type="text" maxlength="120" required placeholder="路線名稱" />
+              <textarea v-model="editNotes" rows="3" placeholder="騎乘備註…" />
+              <div class="ef-actions">
+                <button type="button" class="btn-ghost small" @click="editing = false">取消</button>
+                <button type="submit" class="btn-primary small">儲存變更</button>
+              </div>
+            </form>
+            <p v-else-if="selectedRide.notes" class="detail-notes">{{ selectedRide.notes }}</p>
+          </template>
         </div>
-      </div>
-    </div>
+      </li>
+    </ul>
   </section>
 </template>
 
@@ -426,7 +465,6 @@ onUnmounted(() => {
 .hist-wrap { display: flex; flex-direction: column; gap: 14px; }
 
 .stat-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-@media (max-width: 767px) { .stat-cards { grid-template-columns: 1fr 1fr; } }
 .stat {
   background: #121212;
   border: 1px solid rgba(255,255,255,.14);
@@ -449,31 +487,39 @@ onUnmounted(() => {
   color: rgba(255,255,255,.62); font-size: 13.5px;
 }
 
-.hist-grid {
-  display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-}
-@media (max-width: 960px) { .hist-grid { grid-template-columns: 1fr; } }
-
 .ride-list {
   list-style: none; padding: 0; margin: 0;
-  display: flex; flex-direction: column; gap: 8px;
-  max-height: 680px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 10px;
 }
 .ride-item {
   background: #121212;
   border: 1px solid rgba(255,255,255,.12);
   border-radius: var(--r-md);
+  overflow: hidden;
+  scroll-margin-top: 10px;
+  transition: border-color .14s;
+}
+.ride-item:hover { border-color: rgba(255,255,255,.26); }
+.ride-item.active { border-color: var(--success); }
+
+.ri-head {
   padding: 13px 15px;
   cursor: pointer;
-  transition: border-color .14s, background .14s;
+  transition: background .14s;
 }
-.ride-item:hover { border-color: rgba(255,255,255,.28); background: #171717; }
-.ride-item.active { border-color: var(--success); background: rgba(0,209,138,.07); }
+.ri-head:hover { background: rgba(255,255,255,.03); }
+.ride-item.active .ri-head { background: rgba(0,209,138,.07); }
+
 .ri-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.ri-title { font-size: 14.5px; font-weight: 600; color: var(--tx-1); }
+.ri-title { font-size: 15px; font-weight: 600; color: var(--tx-1); }
+.ri-right { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.ri-chev {
+  font-size: 14px;
+  color: rgba(255,255,255,.5);
+  transition: transform .18s ease, color .18s ease;
+  line-height: 1;
+}
+.ri-chev.open { transform: rotate(180deg); color: var(--success); }
 .src-badge {
   font-size: 10px; padding: 2px 7px; border-radius: 999px;
   font-family: 'JetBrains Mono', ui-monospace, monospace; font-weight: 600;
@@ -485,24 +531,25 @@ onUnmounted(() => {
 .ri-stats strong { font-family: 'JetBrains Mono', ui-monospace, monospace; color: var(--tx-1); }
 .ri-stats .cad-stat, .ri-stats .cad-stat strong { color: #38bdf8; }
 
-.detail-card {
-  background: #121212;
-  border: 1px solid rgba(255,255,255,.14);
-  border-radius: var(--r-md);
-  overflow: hidden;
-  transition: opacity .15s;
+.ri-expand {
+  border-top: 1px solid rgba(255,255,255,.10);
+  background: #101010;
 }
-.detail-card.is-loading { opacity: .65; }
-.detail-head {
+.ri-loading {
+  text-align: center;
+  padding: 28px 16px;
+  font-size: 13px;
+  color: rgba(255,255,255,.6);
+}
+.detail-bar {
   position: relative;
   z-index: 10;
   background: #121212;
-  display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px;
-  padding: 14px 18px;
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 10px 14px;
   border-bottom: 1px solid rgba(255,255,255,.10);
 }
 .kicker { font-size: 10.5px; letter-spacing: .16em; color: rgba(255,255,255,.58); margin: 0; }
-.detail-head h3 { margin: 4px 0 0; font-size: 18px; font-weight: 600; color: var(--tx-1); }
 .dh-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .theme-group { display: inline-flex; background: #080808; border: 1px solid rgba(255,255,255,.14); border-radius: var(--r-sm); padding: 2px; }
 .theme-btn { padding: 4px 8px; font-size: 11px; color: rgba(255,255,255,.68); border-radius: 4px; }
@@ -529,7 +576,6 @@ onUnmounted(() => {
 .detail-map :deep(.leaflet-control-attribution a) {
   color: rgba(255, 255, 255, .75);
 }
-@media (max-width: 767px) { .detail-map { height: 280px; } }
 
 .detail-metrics {
   display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
@@ -572,4 +618,17 @@ onUnmounted(() => {
 }
 .ef-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .danger { color: #ff8a8b; }
+
+@media (max-width: 767px) {
+  .hist-wrap { gap: 10px; }
+  .stat-cards { grid-template-columns: 1fr 1fr; gap: 7px; }
+  .stat { padding: 10px 12px; gap: 2px; }
+  .s-val { font-size: 18px; }
+  .detail-bar { padding: 8px 10px; gap: 6px; }
+  .detail-map { height: 270px; }
+  .detail-metrics { padding: 10px 12px; gap: 6px; }
+  .ele-box { padding: 0 12px 12px; }
+  .detail-notes { margin: 0 12px 12px; }
+  .edit-form { padding: 0 12px 12px; }
+}
 </style>
