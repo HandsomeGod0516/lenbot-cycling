@@ -497,7 +497,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div ref="mapEl" class="map-canvas" />
+        <div ref="mapEl" :class="['map-canvas', { 'map-dark': mapTheme === 'dark' }]" />
 
         <p v-if="gpsError" class="gps-err">⚠ {{ gpsError }}</p>
       </div>
@@ -690,6 +690,17 @@ onUnmounted(() => {
   height: 460px;
   background: #0a0a0a;
   z-index: 1;
+}
+.map-canvas.map-dark :deep(.leaflet-tile-pane) {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(85%);
+}
+.map-canvas :deep(.leaflet-control-attribution) {
+  background: rgba(0, 0, 0, .65);
+  color: rgba(255, 255, 255, .62);
+  font-size: 10px;
+}
+.map-canvas :deep(.leaflet-control-attribution a) {
+  color: rgba(255, 255, 255, .75);
 }
 @media (max-width: 767px) {
   .map-canvas { height: 310px; }

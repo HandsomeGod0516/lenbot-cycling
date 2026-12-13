@@ -308,7 +308,7 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div ref="detailMapEl" class="detail-map" />
+          <div ref="detailMapEl" :class="['detail-map', { 'map-dark': mapTheme === 'dark' }]" />
 
           <div class="detail-metrics">
             <div><span class="dm-lbl">距離</span><strong>{{ fmtDistanceKm(selectedRide.distance_m) }} km</strong></div>
@@ -428,6 +428,17 @@ onUnmounted(() => {
 .theme-btn.active { background: var(--tx-1); color: #000; font-weight: 600; }
 
 .detail-map { width: 100%; height: 380px; background: #0a0a0a; z-index: 1; }
+.detail-map.map-dark :deep(.leaflet-tile-pane) {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(85%);
+}
+.detail-map :deep(.leaflet-control-attribution) {
+  background: rgba(0, 0, 0, .65);
+  color: rgba(255, 255, 255, .62);
+  font-size: 10px;
+}
+.detail-map :deep(.leaflet-control-attribution a) {
+  color: rgba(255, 255, 255, .75);
+}
 @media (max-width: 767px) { .detail-map { height: 280px; } }
 
 .detail-metrics {

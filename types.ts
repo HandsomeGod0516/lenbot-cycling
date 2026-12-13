@@ -1,6 +1,6 @@
 export type RoutePoint = [number, number, number | null, number | null]
 
-export type MapTheme = 'dark' | 'street' | 'topo'
+export type MapTheme = 'dark' | 'street' | 'topo' | 'satellite'
 
 export interface RideSummary {
   id: number

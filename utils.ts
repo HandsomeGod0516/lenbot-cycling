@@ -42,21 +42,27 @@ export function defaultRideTitle(d = new Date()): string {
 export const MAP_THEMES: Record<MapTheme, { label: string; url: string; attribution: string; maxZoom: number }> = {
   dark: {
     label: '深色',
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap',
     maxZoom: 19,
   },
   street: {
     label: '街道',
-    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; OpenStreetMap contributors',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap',
     maxZoom: 19,
   },
   topo: {
     label: '地形',
-    url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    url: 'https://tile.opentopomap.org/{z}/{x}/{y}.png',
     attribution: '&copy; OpenStreetMap &copy; OpenTopoMap',
     maxZoom: 17,
+  },
+  satellite: {
+    label: '衛星',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri',
+    maxZoom: 19,
   },
 }
 
