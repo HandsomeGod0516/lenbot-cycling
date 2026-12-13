@@ -178,6 +178,7 @@ function applyTileLayer(theme: MapTheme) {
     attribution: cfg.attribution,
     maxZoom: cfg.maxZoom,
   }).addTo(map)
+  tileLayer.bringToBack()
 }
 
 watch(mapTheme, (t) => applyTileLayer(t))
@@ -638,6 +639,8 @@ onUnmounted(() => {
   overflow: hidden;
 }
 .map-topbar {
+  position: relative;
+  z-index: 10;
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding: 10px 12px;
   background: #121212;
@@ -682,10 +685,14 @@ onUnmounted(() => {
 .locate-btn:hover { background: rgba(255,255,255,.1); }
 
 .map-canvas {
+  position: relative;
   width: 100%;
   height: 460px;
   background: #0a0a0a;
   z-index: 1;
+  overflow: hidden;
+  isolation: isolate;
+  contain: layout paint;
 }
 .map-canvas.map-dark :deep(.leaflet-tile-pane) {
   filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(85%);

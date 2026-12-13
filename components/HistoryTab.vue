@@ -129,6 +129,7 @@ function applyTileLayer(theme: MapTheme) {
     attribution: cfg.attribution,
     maxZoom: cfg.maxZoom,
   }).addTo(map)
+  tileLayer.bringToBack()
 }
 watch(mapTheme, (t) => applyTileLayer(t))
 
@@ -416,6 +417,9 @@ onUnmounted(() => {
   overflow: hidden;
 }
 .detail-head {
+  position: relative;
+  z-index: 10;
+  background: #121212;
   display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px;
   padding: 14px 18px;
   border-bottom: 1px solid rgba(255,255,255,.10);
@@ -427,7 +431,16 @@ onUnmounted(() => {
 .theme-btn { padding: 4px 8px; font-size: 11px; color: rgba(255,255,255,.68); border-radius: 4px; }
 .theme-btn.active { background: var(--tx-1); color: #000; font-weight: 600; }
 
-.detail-map { width: 100%; height: 380px; background: #0a0a0a; z-index: 1; }
+.detail-map {
+  position: relative;
+  width: 100%;
+  height: 380px;
+  background: #0a0a0a;
+  z-index: 1;
+  overflow: hidden;
+  isolation: isolate;
+  contain: layout paint;
+}
 .detail-map.map-dark :deep(.leaflet-tile-pane) {
   filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(85%);
 }
