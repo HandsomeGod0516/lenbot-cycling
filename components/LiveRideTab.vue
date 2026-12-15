@@ -890,7 +890,7 @@ onUnmounted(() => {
           <template v-if="activeFocusItem">
             <button
               type="button"
-              :class="['hero-metric', `tone-${activeFocusItem.tone}`]"
+              :class="['hero-metric', `tone-${activeFocusItem.tone}`, { 'hero-time': activeFocusItem.key === 'time' }]"
               title="點擊還原標準配置"
               @click="focusedMetric = null"
             >
@@ -908,7 +908,7 @@ onUnmounted(() => {
                 v-for="m in otherMetricsTop"
                 :key="m.key"
                 type="button"
-                :class="['metric mini', `tone-${m.tone}`]"
+                :class="['metric mini', `tone-${m.tone}`, { 'mini-time': m.key === 'time' }]"
                 @click="toggleFocusMetric(m.key)"
               >
                 <span class="m-lbl">{{ m.label }}</span>
@@ -920,7 +920,7 @@ onUnmounted(() => {
                 v-for="m in otherMetricsBottom"
                 :key="m.key"
                 type="button"
-                :class="['metric mini', `tone-${m.tone}`]"
+                :class="['metric mini', `tone-${m.tone}`, { 'mini-time': m.key === 'time' }]"
                 @click="toggleFocusMetric(m.key)"
               >
                 <span class="m-lbl">{{ m.label }}</span>
@@ -1085,7 +1085,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.live-wrap { display: flex; flex-direction: column; gap: 12px; }
+.live-wrap { display: flex; flex-direction: column; gap: 12px; max-width: 100%; overflow-x: hidden; }
 
 .draft-banner {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
@@ -1105,8 +1105,9 @@ onUnmounted(() => {
   gap: 14px;
   align-items: start;
 }
+.live-grid > * { min-width: 0; }
 @media (max-width: 900px) {
-  .live-grid { grid-template-columns: 1fr; }
+  .live-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 .map-card {
@@ -1462,15 +1463,19 @@ onUnmounted(() => {
 }
 .hero-val {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: min(calc(48px * var(--hud-k)), 74px);
+  font-size: min(calc(48px * var(--hud-k)), 15.5vw, 72px);
   font-weight: 700;
   line-height: 1.02;
   color: var(--tx-1);
   text-align: center;
   white-space: nowrap;
+  overflow: hidden;
+}
+.hero-metric.hero-time .hero-val {
+  font-size: min(calc(42px * var(--hud-k)), 13vw, 62px);
 }
 .hero-val small {
-  font-size: min(calc(16px * var(--hud-k)), 22px);
+  font-size: min(calc(16px * var(--hud-k)), 4.5vw, 22px);
   font-weight: 500;
   color: rgba(255,255,255,.58);
   margin-left: 6px;
@@ -1486,11 +1491,12 @@ onUnmounted(() => {
 .hero-metric.tone-cad .hero-val { color: #38bdf8; }
 .hero-metric.tone-cad-idle .hero-lbl { color: rgba(125, 211, 252, .75); }
 
-.hud-mini-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.hud-mini-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-.metric.mini { padding: calc(7px * var(--hud-k)) 4px; align-items: center; text-align: center; gap: 2px; }
+.hud-mini-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.hud-mini-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.metric.mini { padding: calc(7px * var(--hud-k)) 4px; align-items: center; text-align: center; gap: 2px; overflow: hidden; }
 .metric.mini .m-lbl { font-size: min(calc(9.5px * var(--hud-k)), 12.5px); }
-.metric.mini .m-val { font-size: min(calc(14px * var(--hud-k)), 19px); }
+.metric.mini .m-val { font-size: min(calc(14px * var(--hud-k)), 3.7vw, 18px); }
+.metric.mini.mini-time .m-val { font-size: min(calc(12.5px * var(--hud-k)), 3.2vw, 16px); }
 .metric.mini .m-val small { font-size: 8.5px; }
 .metric.mini.tone-hr .m-val { color: #fb7185; }
 .metric.mini.tone-cad .m-val { color: #38bdf8; }
@@ -1517,19 +1523,19 @@ onUnmounted(() => {
   .hud-col { gap: 8px; }
   .hud-card { padding: 10px 10px 0; gap: calc(7px * var(--hud-k)); }
   .hud-resizer { margin: 2px -10px 0; height: 26px; }
-  .hud-primary { grid-template-columns: 1.24fr 1fr 1fr; gap: 6px; }
-  .metric.big { padding: calc(10px * var(--hud-k)) 5px; gap: calc(4px * var(--hud-k)); align-items: center; text-align: center; }
+  .hud-primary { grid-template-columns: 1.24fr minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+  .metric.big { padding: calc(10px * var(--hud-k)) 5px; gap: calc(4px * var(--hud-k)); align-items: center; text-align: center; overflow: hidden; }
   .metric.big .m-lbl { font-size: min(calc(10.5px * var(--hud-k)), 14px); }
-  .metric.big .m-val { font-size: min(calc(18px * var(--hud-k)), 23px); }
+  .metric.big .m-val { font-size: min(calc(18px * var(--hud-k)), 4.8vw, 22px); }
   .metric.big .m-val small { font-size: min(calc(9.5px * var(--hud-k)), 12px); }
   .hud-sensors { gap: 6px; }
-  .metric.sensor { padding: calc(10px * var(--hud-k)) 12px; }
-  .metric.sensor .m-lbl { font-size: min(calc(11.5px * var(--hud-k)), 16px); }
-  .metric.sensor .m-val { font-size: min(calc(24px * var(--hud-k)), 38px); }
-  .hud-sub { grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  .hud-sub .metric { padding: calc(9px * var(--hud-k)) 4px; align-items: center; text-align: center; gap: calc(3px * var(--hud-k)); }
+  .metric.sensor { padding: calc(10px * var(--hud-k)) 12px; overflow: hidden; }
+  .metric.sensor .m-lbl { font-size: min(calc(11.5px * var(--hud-k)), 15px); }
+  .metric.sensor .m-val { font-size: min(calc(24px * var(--hud-k)), 8.5vw, 36px); }
+  .hud-sub { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .hud-sub .metric { padding: calc(9px * var(--hud-k)) 4px; align-items: center; text-align: center; gap: calc(3px * var(--hud-k)); overflow: hidden; }
   .hud-sub .m-lbl { font-size: min(calc(10.5px * var(--hud-k)), 14px); }
-  .hud-sub .m-val { font-size: min(calc(18px * var(--hud-k)), 25px); }
+  .hud-sub .m-val { font-size: min(calc(18px * var(--hud-k)), 5.2vw, 24px); }
   .hud-sub .m-val small { font-size: min(calc(9.5px * var(--hud-k)), 12px); }
   .ctrl-btn { height: 48px; font-size: 15.5px; }
 }
