@@ -21,7 +21,7 @@ const expandedId = ref<number | null>(null)
 const selectedRide = ref<RideDetail | null>(null)
 const detailLoading = ref(false)
 const mapTheme = ref<MapTheme>('dark')
-const chartMode = ref<'ele' | 'cad'>('ele')
+const chartMode = ref<'ele' | 'cad' | 'hr'>('ele')
 
 // 編輯標題/備註
 const editing = ref(false)
@@ -245,9 +245,45 @@ const cadenceChart = computed(() => {
   }
 })
 
+// 心率剖面 SVG 路徑
+const hrChart = computed(() => {
+  const ride = selectedRide.value
+  if (!ride) return null
+  const hrs = ride.points
+    .map(p => p[5])
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 30 && v <= 240)
+  if (hrs.length < 3) return null
+  const min = Math.min(...hrs)
+  const max = Math.max(...hrs)
+  const avg = Math.round(hrs.reduce((s, v) => s + v, 0) / hrs.length)
+  const yMin = Math.max(40, min - 8)
+  const span = Math.max(15, max + 5 - yMin)
+  const W = 400
+  const H = 88
+  const pad = 6
+  const coords = hrs.map((v, i) => {
+    const x = (i / (hrs.length - 1)) * W
+    const y = H - pad - ((v - yMin) / span) * (H - pad * 2)
+    return `${x.toFixed(1)},${y.toFixed(1)}`
+  })
+  const area = `0,${H} ${coords.join(' ')} ${W},${H}`
+  return {
+    line: coords.join(' '),
+    area,
+    avg,
+    max: Math.round(max),
+  }
+})
+
+const availableChartCount = computed(() =>
+  (elevationChart.value ? 1 : 0) + (cadenceChart.value ? 1 : 0) + (hrChart.value ? 1 : 0),
+)
+
 watch(selectedRide, () => {
   if (elevationChart.value) {
     chartMode.value = 'ele'
+  } else if (hrChart.value) {
+    chartMode.value = 'hr'
   } else if (cadenceChart.value) {
     chartMode.value = 'cad'
   }
@@ -376,6 +412,7 @@ onUnmounted(destroyMap)
             <span>均速 <strong>{{ Number(r.avg_speed_kmh).toFixed(1) }}</strong></span>
             <span v-if="r.elevation_gain_m > 0">↗ {{ r.elevation_gain_m }}m</span>
             <span v-if="r.avg_cadence" class="cad-stat">⚡ <strong>{{ r.avg_cadence }}</strong> rpm</span>
+            <span v-if="r.avg_hr" class="hr-stat">❤ <strong>{{ r.avg_hr }}</strong> bpm</span>
           </div>
         </div>
 
@@ -408,33 +445,53 @@ onUnmounted(destroyMap)
               <div><span class="dm-lbl">平均時速</span><strong>{{ Number(selectedRide.avg_speed_kmh).toFixed(1) }} km/h</strong></div>
               <div><span class="dm-lbl">最高時速</span><strong>{{ Number(selectedRide.max_speed_kmh).toFixed(1) }} km/h</strong></div>
               <div><span class="dm-lbl">累計爬升</span><strong>{{ selectedRide.elevation_gain_m }} m</strong></div>
+              <div v-if="selectedRide.avg_hr != null" class="dm-hr">
+                <span class="dm-lbl">平均 / 最高心率</span>
+                <strong>{{ selectedRide.avg_hr }} / {{ selectedRide.max_hr ?? selectedRide.avg_hr }} bpm</strong>
+              </div>
               <div v-if="selectedRide.avg_cadence != null" class="dm-cad">
                 <span class="dm-lbl">平均 / 最高踏頻</span>
                 <strong>{{ selectedRide.avg_cadence }} / {{ selectedRide.max_cadence ?? selectedRide.avg_cadence }} rpm</strong>
               </div>
-              <div v-else><span class="dm-lbl">軌跡點數</span><strong>{{ selectedRide.point_count }}</strong></div>
+              <div v-if="selectedRide.avg_hr == null && selectedRide.avg_cadence == null">
+                <span class="dm-lbl">軌跡點數</span><strong>{{ selectedRide.point_count }}</strong>
+              </div>
             </div>
 
-            <!-- 海拔 / 踏頻曲線圖 -->
-            <div v-if="elevationChart || cadenceChart" class="ele-box">
+            <!-- 海拔 / 踏頻 / 心率曲線圖 -->
+            <div v-if="elevationChart || cadenceChart || hrChart" class="ele-box">
               <div class="ele-head">
                 <div class="chart-head-left">
                   <span class="kicker">
-                    {{ chartMode === 'cad' && cadenceChart ? 'CADENCE PROFILE' : 'ELEVATION PROFILE' }}
+                    {{
+                      chartMode === 'hr' && hrChart
+                        ? 'HEART RATE PROFILE'
+                        : chartMode === 'cad' && cadenceChart
+                          ? 'CADENCE PROFILE'
+                          : 'ELEVATION PROFILE'
+                    }}
                   </span>
-                  <div v-if="elevationChart && cadenceChart" class="chart-tabs">
-                    <button type="button" :class="['ct-btn', { active: chartMode === 'ele' }]" @click="chartMode = 'ele'">海拔</button>
-                    <button type="button" :class="['ct-btn cad', { active: chartMode === 'cad' }]" @click="chartMode = 'cad'">踏頻</button>
+                  <div v-if="availableChartCount >= 2" class="chart-tabs">
+                    <button v-if="elevationChart" type="button" :class="['ct-btn', { active: chartMode === 'ele' }]" @click="chartMode = 'ele'">海拔</button>
+                    <button v-if="hrChart" type="button" :class="['ct-btn hr', { active: chartMode === 'hr' }]" @click="chartMode = 'hr'">心率</button>
+                    <button v-if="cadenceChart" type="button" :class="['ct-btn cad', { active: chartMode === 'cad' }]" @click="chartMode = 'cad'">踏頻</button>
                   </div>
                 </div>
-                <span v-if="chartMode === 'cad' && cadenceChart" class="ele-range cad-range">
+                <span v-if="chartMode === 'hr' && hrChart" class="ele-range hr-range">
+                  均 {{ hrChart.avg }} · 最高 {{ hrChart.max }} bpm
+                </span>
+                <span v-else-if="chartMode === 'cad' && cadenceChart" class="ele-range cad-range">
                   均 {{ cadenceChart.avg }} · 最高 {{ cadenceChart.max }} rpm
                 </span>
                 <span v-else-if="elevationChart" class="ele-range">
                   {{ elevationChart.min }}m – {{ elevationChart.max }}m
                 </span>
               </div>
-              <svg v-if="chartMode === 'cad' && cadenceChart" viewBox="0 0 400 88" preserveAspectRatio="none" class="ele-svg">
+              <svg v-if="chartMode === 'hr' && hrChart" viewBox="0 0 400 88" preserveAspectRatio="none" class="ele-svg">
+                <polygon :points="hrChart.area" fill="rgba(251, 113, 133, 0.16)" />
+                <polyline :points="hrChart.line" fill="none" stroke="#fb7185" stroke-width="2" />
+              </svg>
+              <svg v-else-if="chartMode === 'cad' && cadenceChart" viewBox="0 0 400 88" preserveAspectRatio="none" class="ele-svg">
                 <polygon :points="cadenceChart.area" fill="rgba(56, 189, 248, 0.16)" />
                 <polyline :points="cadenceChart.line" fill="none" stroke="#38bdf8" stroke-width="2" />
               </svg>
@@ -530,6 +587,7 @@ onUnmounted(destroyMap)
 .ri-stats { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: rgba(255,255,255,.78); }
 .ri-stats strong { font-family: 'JetBrains Mono', ui-monospace, monospace; color: var(--tx-1); }
 .ri-stats .cad-stat, .ri-stats .cad-stat strong { color: #38bdf8; }
+.ri-stats .hr-stat, .ri-stats .hr-stat strong { color: #fb7185; }
 
 .ri-expand {
   border-top: 1px solid rgba(255,255,255,.10);
@@ -592,6 +650,9 @@ onUnmounted(destroyMap)
 .detail-metrics .dm-cad { border-color: rgba(56, 189, 248, .32); background: rgba(56, 189, 248, .05); }
 .detail-metrics .dm-cad .dm-lbl { color: #7dd3fc; }
 .detail-metrics .dm-cad strong { color: #38bdf8; }
+.detail-metrics .dm-hr { border-color: rgba(251, 113, 133, .35); background: rgba(251, 113, 133, .06); }
+.detail-metrics .dm-hr .dm-lbl { color: #fda4af; }
+.detail-metrics .dm-hr strong { color: #fb7185; }
 
 .ele-box { padding: 0 18px 16px; }
 .ele-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
@@ -600,8 +661,10 @@ onUnmounted(destroyMap)
 .ct-btn { padding: 2px 8px; font-size: 11px; color: rgba(255,255,255,.68); border-radius: 3px; }
 .ct-btn.active { background: var(--success); color: #000; font-weight: 600; }
 .ct-btn.cad.active { background: #38bdf8; color: #000; }
+.ct-btn.hr.active { background: #fb7185; color: #000; }
 .ele-range { font-size: 11.5px; color: rgba(255,255,255,.65); font-family: 'JetBrains Mono', ui-monospace, monospace; }
 .ele-range.cad-range { color: #7dd3fc; }
+.ele-range.hr-range { color: #fda4af; }
 .ele-svg { width: 100%; height: 88px; background: #090909; border: 1px solid rgba(255,255,255,.10); border-radius: var(--r-sm); display: block; }
 
 .detail-notes {

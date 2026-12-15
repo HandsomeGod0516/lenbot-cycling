@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css'
 import type { DraftRide, MapTheme, RoutePoint } from '../types'
 import { haversineMeters, fmtDuration, fmtDistanceKm, defaultRideTitle, MAP_THEMES } from '../utils'
 import { BleCadenceClient, isWebBluetoothSupported } from '../bleCadence'
+import { BleHeartRateClient } from '../bleHeartRate'
 
 const props = defineProps<{ visible?: boolean }>()
 
@@ -14,6 +15,7 @@ const emit = defineEmits<{
 }>()
 
 const DRAFT_KEY = 'lenbot_cycling_draft_v1'
+const MAP_H_KEY = 'lenbot_cycling_map_h_v1'
 
 // 狀態
 const status = ref<'idle' | 'recording' | 'paused'>('idle')
@@ -84,6 +86,135 @@ async function toggleBle() {
   } finally {
     bleConnecting.value = false
   }
+}
+
+// BLE 藍牙心率廣播（標準 Heart Rate 0x180D，相容手錶心率廣播 / 心率帶）
+const hrConnected = ref(false)
+const hrConnecting = ref(false)
+const hrDeviceName = ref('')
+const hrBattery = ref<number | null>(null)
+const currentHr = ref(0)
+const maxHr = ref(0)
+const hrSum = ref(0)
+const hrSamples = ref(0)
+
+const hrClient = new BleHeartRateClient({
+  onBpm: (bpm) => {
+    currentHr.value = bpm
+    if (status.value === 'recording' && bpm >= 30) {
+      hrSum.value += bpm
+      hrSamples.value += 1
+      if (bpm > maxHr.value) maxHr.value = bpm
+    }
+  },
+  onBattery: (pct) => { hrBattery.value = pct },
+  onStatus: ({ connected, deviceName }) => {
+    const wasConnected = hrConnected.value
+    hrConnected.value = connected
+    hrDeviceName.value = deviceName
+    if (wasConnected && !connected) {
+      emit('toast', { type: 'err', msg: '心率廣播裝置已斷線' })
+    }
+  },
+  onError: (msg) => {
+    emit('toast', { type: 'err', msg })
+  },
+})
+
+const avgHr = computed(() => (hrSamples.value > 0 ? Math.round(hrSum.value / hrSamples.value) : 0))
+
+async function toggleHr() {
+  if (hrConnected.value) {
+    hrConnected.value = false
+    hrClient.disconnect()
+    emit('toast', { type: 'ok', msg: '已中斷心率監測' })
+    return
+  }
+  if (hrConnecting.value) return
+  hrConnecting.value = true
+  try {
+    const ok = await hrClient.connect()
+    if (ok) {
+      emit('toast', { type: 'ok', msg: `❤ 已連線心率：${hrDeviceName.value}` })
+    }
+  } finally {
+    hrConnecting.value = false
+  }
+}
+
+// 地圖高度拖拉調整（自動記憶偏好，並連動下方監測儀表字體大小）
+const customMapHeight = ref<number | null>(null)
+const resizingMap = ref(false)
+let resizeRaf = 0
+
+const mapCanvasStyle = computed(() => (
+  customMapHeight.value !== null ? { height: `${customMapHeight.value}px` } : undefined
+))
+
+// 當使用者把地圖拉小時自動放大下方監測字體；拉大地圖時自動精簡儀表
+const hudScaleMode = computed<'large' | 'normal' | 'compact'>(() => {
+  if (customMapHeight.value === null) return 'normal'
+  if (customMapHeight.value <= 205) return 'large'
+  if (customMapHeight.value >= 340) return 'compact'
+  return 'normal'
+})
+
+function loadSavedMapHeight() {
+  try {
+    const raw = localStorage.getItem(MAP_H_KEY)
+    if (!raw) return
+    const v = Number(raw)
+    if (Number.isFinite(v) && v >= 130 && v <= 640) {
+      customMapHeight.value = Math.round(v)
+    }
+  } catch { /* ignore */ }
+}
+
+function saveMapHeight(h: number | null) {
+  try {
+    if (h === null) localStorage.removeItem(MAP_H_KEY)
+    else localStorage.setItem(MAP_H_KEY, String(Math.round(h)))
+  } catch { /* ignore */ }
+}
+
+function resetMapHeight() {
+  customMapHeight.value = null
+  saveMapHeight(null)
+  nextTick(() => map?.invalidateSize({ pan: false }))
+}
+
+function startResizeMap(e: PointerEvent) {
+  if (!mapEl.value) return
+  e.preventDefault()
+  const startY = e.clientY
+  const startH = mapEl.value.getBoundingClientRect().height
+  const maxH = Math.min(620, Math.round(window.innerHeight * 0.68))
+  const minH = 130
+  resizingMap.value = true
+
+  const onMove = (ev: PointerEvent) => {
+    const nextH = Math.round(Math.max(minH, Math.min(maxH, startH + (ev.clientY - startY))))
+    customMapHeight.value = nextH
+    if (!resizeRaf) {
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0
+        map?.invalidateSize({ pan: false })
+      })
+    }
+  }
+
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+    resizingMap.value = false
+    if (customMapHeight.value !== null) saveMapHeight(customMapHeight.value)
+    nextTick(() => map?.invalidateSize({ pan: false }))
+  }
+
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
 }
 
 // 儲存彈窗
@@ -170,6 +301,9 @@ function restorePendingDraft() {
   let cSum = 0
   let cCnt = 0
   let cMax = 0
+  let hSum = 0
+  let hCnt = 0
+  let hMax = 0
   for (const pt of d.points) {
     const c = pt[4]
     if (typeof c === 'number' && c > 0) {
@@ -177,10 +311,19 @@ function restorePendingDraft() {
       cCnt += 1
       if (c > cMax) cMax = c
     }
+    const h = pt[5]
+    if (typeof h === 'number' && h >= 30) {
+      hSum += h
+      hCnt += 1
+      if (h > hMax) hMax = h
+    }
   }
   cadenceSum.value = cSum
   cadenceSamples.value = cCnt
   maxCadence.value = cMax
+  hrSum.value = hSum
+  hrSamples.value = hCnt
+  maxHr.value = hMax
   status.value = 'paused'
   pendingDraft.value = null
   redrawRoute(true)
@@ -346,10 +489,11 @@ function onGpsPosition(pos: GeolocationPosition) {
   const now = pos.timestamp || Date.now()
   const ele = alt !== null && Number.isFinite(alt) ? Math.round(alt * 10) / 10 : null
   const cad = bleConnected.value ? currentCadence.value : null
+  const hr = hrConnected.value && currentHr.value >= 30 ? currentHr.value : null
   const last = points.value[points.value.length - 1]
 
   if (!last) {
-    points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now, cad])
+    points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now, cad, hr])
     if (ele !== null) lastEleRef.value = ele
     redrawRoute(false)
     persistDraft()
@@ -390,7 +534,7 @@ function onGpsPosition(pos: GeolocationPosition) {
     }
   }
 
-  points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now, cad])
+  points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now, cad, hr])
   if (routeLine) routeLine.addLatLng([lat, lng])
   persistDraft()
 }
@@ -429,6 +573,9 @@ function startRide() {
     maxCadence.value = 0
     cadenceSum.value = 0
     cadenceSamples.value = 0
+    maxHr.value = 0
+    hrSum.value = 0
+    hrSamples.value = 0
     points.value = []
     redrawRoute(false)
     clearDraft()
@@ -518,6 +665,9 @@ function resetRide(silent = false) {
   maxCadence.value = 0
   cadenceSum.value = 0
   cadenceSamples.value = 0
+  maxHr.value = 0
+  hrSum.value = 0
+  hrSamples.value = 0
   points.value = []
   redrawRoute(false)
   clearDraft()
@@ -525,6 +675,7 @@ function resetRide(silent = false) {
 
 onMounted(() => {
   bleSupported.value = isWebBluetoothSupported()
+  loadSavedMapHeight()
   loadSavedDraft()
   initMap()
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -532,10 +683,13 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (tickTimer) clearInterval(tickTimer)
+  if (resizeRaf) cancelAnimationFrame(resizeRaf)
   stopWatch()
   releaseWakeLock()
   bleConnected.value = false
   bleClient.disconnect()
+  hrConnected.value = false
+  hrClient.disconnect()
   document.removeEventListener('visibilitychange', onVisibilityChange)
   if (map) { map.remove(); map = null }
 })
@@ -578,18 +732,52 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div ref="mapEl" :class="['map-canvas', { 'map-dark': mapTheme === 'dark' }]" />
+        <div
+          ref="mapEl"
+          :style="mapCanvasStyle"
+          :class="['map-canvas', { 'map-dark': mapTheme === 'dark' }]"
+        />
+
+        <!-- 上下拖拉調整地圖與儀表板比例（雙擊可重設預設） -->
+        <div
+          :class="['map-resizer', { active: resizingMap }]"
+          title="上下拖拉調整地圖大小（雙擊重設）"
+          @pointerdown="startResizeMap"
+          @dblclick="resetMapHeight"
+        >
+          <span class="resizer-pill" />
+          <span class="resizer-hint">
+            <template v-if="resizingMap">
+              {{ hudScaleMode === 'large' ? '放大儀表' : hudScaleMode === 'compact' ? '放大地圖' : '標準比例' }} · {{ customMapHeight }}px
+            </template>
+            <template v-else>↕ 拉動調大小</template>
+          </span>
+        </div>
 
         <p v-if="gpsError" class="gps-err">⚠ {{ gpsError }}</p>
       </div>
 
       <!-- 儀表板 + 控制列 -->
       <div class="hud-col">
-        <div class="hud-card">
+        <div :class="['hud-card', `hud-${hudScaleMode}`]">
           <div class="hud-head">
-            <span class="kicker">LIVE TELEMETRY · {{ points.length }} pts</span>
+            <span class="kicker">LIVE · {{ points.length }} pts</span>
             <div class="hud-badges">
-              <span v-if="wakeLockActive" class="wake-badge" title="螢幕已防休眠">☀ 常亮</span>
+              <span v-if="wakeLockActive" class="wake-badge" title="螢幕已防休眠">☀</span>
+              <button
+                type="button"
+                :class="['ble-btn hr-btn', { connected: hrConnected, unsupported: !bleSupported && !hrConnected }]"
+                :disabled="hrConnecting"
+                :title="hrConnected ? '點擊中斷心率感測器' : '連線手錶心率廣播或心率帶（標準 BLE 0x180D）'"
+                @click="toggleHr"
+              >
+                <span class="ble-dot" />
+                <template v-if="hrConnecting">連線中…</template>
+                <template v-else-if="hrConnected">
+                  {{ hrDeviceName }}<template v-if="hrBattery !== null"> · {{ hrBattery }}%</template>
+                </template>
+                <template v-else>❤ 心率</template>
+              </button>
               <button
                 type="button"
                 :class="['ble-btn', { connected: bleConnected, unsupported: !bleSupported && !bleConnected }]"
@@ -602,7 +790,7 @@ onUnmounted(() => {
                 <template v-else-if="bleConnected">
                   {{ bleDeviceName }}<template v-if="bleBattery !== null"> · {{ bleBattery }}%</template>
                 </template>
-                <template v-else>⚡ 連踏頻</template>
+                <template v-else>⚡ 踏頻</template>
               </button>
             </div>
           </div>
@@ -622,11 +810,18 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div class="hud-sub">
-            <div :class="['metric', bleConnected || currentCadence > 0 ? 'cadence' : 'cadence-idle']">
-              <span class="m-lbl">踏頻</span>
+          <div class="hud-sensors">
+            <div :class="['metric sensor', hrConnected || currentHr > 0 ? 'hr-active' : 'hr-idle']">
+              <span class="m-lbl">❤ 心率</span>
+              <span class="m-val">{{ hrConnected && currentHr > 0 ? currentHr : '--' }}<small>bpm</small></span>
+            </div>
+            <div :class="['metric sensor', bleConnected || currentCadence > 0 ? 'cadence' : 'cadence-idle']">
+              <span class="m-lbl">⚡ 踏頻</span>
               <span class="m-val">{{ bleConnected || currentCadence > 0 ? currentCadence : '--' }}<small>rpm</small></span>
             </div>
+          </div>
+
+          <div class="hud-sub">
             <div class="metric">
               <span class="m-lbl">均速</span>
               <span class="m-val">{{ avgSpeedKmh.toFixed(1) }}<small>km/h</small></span>
@@ -658,7 +853,7 @@ onUnmounted(() => {
         </div>
 
         <p class="tip">
-          💡 網頁版建議架在車把上保持畫面開啟（系統已自動啟用防休眠）；搭配藍牙踏頻器（如 Magene S3+ / S314 綠燈踏頻模式）點上方「⚡ 連踏頻」即可直連（iPhone 請用免費的 Bluefy 瀏覽器開啟本站；Android 用 Chrome）。
+          💡 拖拉地圖底部的「↕ 拉動調大小」可自由決定地圖或下方監測要放大（雙擊重設）；點「❤ 心率」可連手錶心率廣播，點「⚡ 踏頻」可連藍牙踏頻器（iPhone 請用 Bluefy；Android 用 Chrome）。
         </p>
       </div>
     </div>
@@ -682,6 +877,7 @@ onUnmounted(() => {
               <span>均速 <strong>{{ avgSpeedKmh.toFixed(1) }}</strong> km/h</span>
               <span>爬升 <strong>{{ Math.round(elevationGainM) }}</strong> m</span>
               <span v-if="avgCadence > 0">均踏頻 <strong>{{ avgCadence }}</strong> rpm</span>
+              <span v-if="avgHr > 0">均心率 <strong>{{ avgHr }}</strong> bpm</span>
             </div>
 
             <label class="field">
@@ -806,14 +1002,53 @@ onUnmounted(() => {
 .map-canvas :deep(.leaflet-control-attribution a) {
   color: rgba(255, 255, 255, .75);
 }
+.map-resizer {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 24px;
+  background: #141414;
+  border-top: 1px solid rgba(255,255,255,.10);
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  transition: background .12s;
+}
+.map-resizer:hover, .map-resizer.active {
+  background: rgba(0, 209, 138, .12);
+}
+.resizer-pill {
+  width: 34px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255,255,255,.32);
+  transition: background .12s, width .12s;
+}
+.map-resizer.active .resizer-pill {
+  width: 48px;
+  background: var(--success);
+}
+.resizer-hint {
+  font-size: 10px;
+  letter-spacing: .06em;
+  color: rgba(255,255,255,.46);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+}
+.map-resizer.active .resizer-hint {
+  color: #34d399;
+}
 @media (max-width: 767px) {
   .live-wrap { gap: 8px; }
-  .live-grid { gap: 10px; }
+  .live-grid { gap: 8px; }
   .map-topbar { padding: 6px 8px; gap: 6px; }
   .gps-pill { padding: 3px 8px; font-size: 10.5px; }
   .theme-btn { padding: 3px 7px; font-size: 10.5px; }
   .locate-btn { width: 26px; height: 26px; font-size: 13px; }
-  .map-canvas { height: clamp(270px, 42dvh, 390px); }
+  .map-canvas { height: clamp(205px, 33dvh, 320px); }
+  .map-resizer { height: 26px; }
 }
 .gps-err {
   margin: 0;
@@ -846,17 +1081,17 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 .ble-btn {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 3px 9px;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   letter-spacing: .02em;
   background: rgba(56, 189, 248, .12);
   border: 1px solid rgba(56, 189, 248, .42);
   color: #7dd3fc;
   white-space: nowrap;
-  max-width: 170px;
+  max-width: 130px;
   overflow: hidden;
   text-overflow: ellipsis;
   transition: background .12s, border-color .12s, color .12s;
@@ -881,6 +1116,28 @@ onUnmounted(() => {
   background: #38bdf8;
   box-shadow: 0 0 6px #38bdf8;
 }
+.ble-btn.hr-btn {
+  background: rgba(251, 113, 133, .12);
+  border-color: rgba(251, 113, 133, .42);
+  color: #fda4af;
+}
+.ble-btn.hr-btn:hover:not(:disabled) { background: rgba(251, 113, 133, .22); color: #ffe4e6; }
+.ble-btn.hr-btn .ble-dot { background: rgba(253, 164, 175, .55); }
+.ble-btn.hr-btn.connected {
+  background: rgba(251, 113, 133, .22);
+  border-color: #fb7185;
+  color: #ffe4e6;
+}
+.ble-btn.hr-btn.connected .ble-dot {
+  background: #fb7185;
+  box-shadow: 0 0 6px #fb7185;
+  animation: hr-beat 1.1s infinite;
+}
+@keyframes hr-beat {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  35% { transform: scale(1.35); opacity: .9; }
+}
+
 .metric.cadence {
   border-color: rgba(56, 189, 248, .42);
   background: rgba(56, 189, 248, .08);
@@ -890,15 +1147,29 @@ onUnmounted(() => {
 .metric.cadence-idle .m-lbl { color: rgba(125, 211, 252, .72); }
 .metric.cadence-idle .m-val { color: rgba(255, 255, 255, .45); }
 
+.metric.hr-active {
+  border-color: rgba(251, 113, 133, .45);
+  background: rgba(251, 113, 133, .08);
+}
+.metric.hr-active .m-lbl { color: #fda4af; }
+.metric.hr-active .m-val { color: #fb7185; }
+.metric.hr-idle .m-lbl { color: rgba(253, 164, 175, .72); }
+.metric.hr-idle .m-val { color: rgba(255, 255, 255, .45); }
+
 .hud-primary {
   display: grid;
   grid-template-columns: 1.2fr 1fr 1fr;
   gap: 7px;
 }
-.hud-sub {
+.hud-sensors {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 7px;
+}
+.hud-sub {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
 }
 .metric {
   min-width: 0;
@@ -909,6 +1180,13 @@ onUnmounted(() => {
   display: flex; flex-direction: column; gap: 3px;
 }
 .metric.big { padding: 10px 10px; }
+.metric.sensor {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 9px 12px;
+}
+.metric.sensor .m-val { font-size: 21px; }
 .m-lbl { font-size: 10.5px; color: rgba(255,255,255,.60); letter-spacing: .06em; }
 .m-val {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
@@ -939,19 +1217,42 @@ onUnmounted(() => {
 .ctrl-btn.discard { flex: 0 0 auto; padding: 0 14px; background: rgba(255,77,79,.12); border: 1px solid rgba(255,77,79,.4); color: #ff8a8b; }
 
 @media (max-width: 767px) {
-  .hud-col { gap: 10px; }
-  .hud-card { padding: 12px 12px; gap: 8px; }
+  .hud-col { gap: 8px; }
+  .hud-card { padding: 10px 10px; gap: 7px; }
   .hud-primary { grid-template-columns: 1.24fr 1fr 1fr; gap: 6px; }
-  .metric.big { padding: 9px 6px; gap: 3px; align-items: center; text-align: center; }
-  .metric.big .m-lbl { font-size: 10.5px; }
+  .metric.big { padding: 8px 6px; gap: 3px; align-items: center; text-align: center; }
+  .metric.big .m-lbl { font-size: 10px; }
   .metric.big .m-val { font-size: clamp(16px, 4.4vw, 20px); }
   .metric.big .m-val small { font-size: 9.5px; }
-  .hud-sub { grid-template-columns: repeat(4, 1fr); gap: 6px; }
-  .hud-sub .metric { padding: 9px 4px; align-items: center; text-align: center; gap: 3px; }
-  .hud-sub .m-lbl { font-size: 10.5px; }
-  .hud-sub .m-val { font-size: 17px; }
-  .hud-sub .m-val small { display: block; margin-left: 0; margin-top: 2px; font-size: 9.5px; }
-  .ctrl-btn { height: 48px; font-size: 15.5px; }
+  .hud-sensors { gap: 6px; }
+  .metric.sensor { padding: 8px 11px; }
+  .metric.sensor .m-val { font-size: 21px; }
+  .hud-sub { grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .hud-sub .metric { padding: 7px 4px; align-items: center; text-align: center; gap: 2px; }
+  .hud-sub .m-lbl { font-size: 10px; }
+  .hud-sub .m-val { font-size: 16px; }
+  .hud-sub .m-val small { font-size: 9.5px; }
+
+  /* 把地圖拉小時自動切換成大字儀表模式，車把上更好讀 */
+  .hud-card.hud-large { padding: 12px 11px; gap: 9px; }
+  .hud-card.hud-large .metric.big { padding: 12px 6px; gap: 5px; }
+  .hud-card.hud-large .metric.big .m-val { font-size: clamp(18px, 5.1vw, 23px); }
+  .hud-card.hud-large .metric.sensor { padding: 12px 14px; }
+  .hud-card.hud-large .metric.sensor .m-lbl { font-size: 12px; }
+  .hud-card.hud-large .metric.sensor .m-val { font-size: 28px; }
+  .hud-card.hud-large .hud-sub .metric { padding: 10px 4px; }
+  .hud-card.hud-large .hud-sub .m-val { font-size: 19px; }
+
+  /* 把地圖拉大時精簡儀表高度，留更多空間給地圖 */
+  .hud-card.hud-compact { padding: 8px 9px; gap: 5px; }
+  .hud-card.hud-compact .metric.big { padding: 6px 4px; gap: 2px; }
+  .hud-card.hud-compact .metric.big .m-val { font-size: clamp(14px, 3.9vw, 17px); }
+  .hud-card.hud-compact .metric.sensor { padding: 6px 10px; }
+  .hud-card.hud-compact .metric.sensor .m-val { font-size: 17px; }
+  .hud-card.hud-compact .hud-sub .metric { padding: 5px 4px; }
+  .hud-card.hud-compact .hud-sub .m-val { font-size: 14px; }
+
+  .ctrl-btn { height: 46px; font-size: 15px; }
   .tip { font-size: 11px; padding: 8px 10px; }
 }
 

@@ -13,7 +13,7 @@ const rides = ref<RideSummary[]>([])
 const loading = ref(false)
 const mineOnly = ref(false)
 const range = ref<'all' | '30d' | '90d' | 'year'>('all')
-const metricFilter = ref<'all' | 'distance' | 'speed' | 'elevation' | 'cadence'>('all')
+const metricFilter = ref<'all' | 'distance' | 'speed' | 'elevation' | 'cadence' | 'hr'>('all')
 const activeRideId = ref<number | null>(null)
 
 const PALETTE = ['#00d18a', '#38bdf8', '#f59e0b', '#f472b6', '#a78bfa', '#fb7185', '#2dd4bf']
@@ -135,7 +135,7 @@ function buildSeries(
 }
 
 interface MetricCardDef {
-  key: 'distance' | 'speed' | 'elevation' | 'cadence'
+  key: 'distance' | 'speed' | 'elevation' | 'cadence' | 'hr'
   kicker: string
   title: string
   unit: string
@@ -182,6 +182,16 @@ const chartCards = computed<MetricCardDef[]>(() => {
         const v = Number(r.elevation_gain_m)
         return Number.isFinite(v) ? Math.round(v) : null
       }, '#a78bfa'),
+    },
+    {
+      key: 'hr',
+      kicker: 'AVG HEART RATE',
+      title: '平均心率曲線',
+      unit: 'bpm',
+      decimals: 0,
+      accent: '#fb7185',
+      emptyText: '連上手錶心率廣播或匯入含心率 GPX 後即顯示曲線',
+      series: buildSeries(r => (typeof r.avg_hr === 'number' && r.avg_hr >= 30 ? r.avg_hr : null), '#fb7185'),
     },
     {
       key: 'cadence',
@@ -257,6 +267,7 @@ onMounted(loadRides)
           <button type="button" :class="['seg-btn', { active: metricFilter === 'distance' }]" @click="metricFilter = 'distance'">距離</button>
           <button type="button" :class="['seg-btn', { active: metricFilter === 'speed' }]" @click="metricFilter = 'speed'">均速</button>
           <button type="button" :class="['seg-btn', { active: metricFilter === 'elevation' }]" @click="metricFilter = 'elevation'">爬升</button>
+          <button type="button" :class="['seg-btn', { active: metricFilter === 'hr' }]" @click="metricFilter = 'hr'">心率</button>
           <button type="button" :class="['seg-btn', { active: metricFilter === 'cadence' }]" @click="metricFilter = 'cadence'">踏頻</button>
         </div>
         <button type="button" class="btn-ghost small" @click="loadRides">↻</button>
@@ -276,6 +287,7 @@ onMounted(loadRides)
           <span>均速 <strong>{{ Number(activeRide.avg_speed_kmh).toFixed(1) }}</strong> km/h</span>
           <span>爬升 <strong>{{ activeRide.elevation_gain_m }}</strong> m</span>
           <span v-if="activeRide.avg_cadence" style="color: #38bdf8">⚡ <strong>{{ activeRide.avg_cadence }}</strong> rpm</span>
+          <span v-if="activeRide.avg_hr" style="color: #fb7185">❤ <strong>{{ activeRide.avg_hr }}</strong> bpm</span>
         </div>
       </div>
       <div class="spot-actions">
