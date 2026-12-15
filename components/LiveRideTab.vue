@@ -164,7 +164,7 @@ function loadSavedMapHeight() {
     const raw = localStorage.getItem(MAP_H_KEY)
     if (!raw) return
     const v = Number(raw)
-    if (Number.isFinite(v) && v >= 130 && v <= 640) {
+    if (Number.isFinite(v) && v >= 110 && v <= 640) {
       customMapHeight.value = Math.round(v)
     }
   } catch { /* ignore */ }
@@ -189,7 +189,7 @@ function startResizeMap(e: PointerEvent) {
   const startY = e.clientY
   const startH = mapEl.value.getBoundingClientRect().height
   const maxH = Math.min(620, Math.round(window.innerHeight * 0.68))
-  const minH = 130
+  const minH = 110
   resizingMap.value = true
 
   const onMove = (ev: PointerEvent) => {
@@ -217,11 +217,59 @@ function startResizeMap(e: PointerEvent) {
   window.addEventListener('pointercancel', onUp)
 }
 
-// 儲存彈窗
+// 儲存彈窗 + 說明彈窗 + 單項數據放大模式
+type MetricKey = 'time' | 'speed' | 'distance' | 'hr' | 'cadence' | 'avgSpeed' | 'maxSpeed' | 'elevation'
+interface HudMetricItem {
+  key: MetricKey
+  label: string
+  value: string
+  unit: string
+  tone: 'default' | 'emerald' | 'hr' | 'hr-idle' | 'cad' | 'cad-idle'
+}
+
 const saveOpen = ref(false)
 const saveTitle = ref('')
 const saveNotes = ref('')
 const saving = ref(false)
+const tipOpen = ref(false)
+const focusedMetric = ref<MetricKey | null>(null)
+
+function toggleFocusMetric(key: MetricKey) {
+  focusedMetric.value = focusedMetric.value === key ? null : key
+}
+
+const hudMetrics = computed<HudMetricItem[]>(() => [
+  { key: 'time', label: '時間', value: fmtDuration(totalSec.value), unit: '', tone: 'default' },
+  { key: 'speed', label: '即時', value: currentSpeedKmh.value.toFixed(1), unit: 'km/h', tone: 'emerald' },
+  { key: 'distance', label: '距離', value: fmtDistanceKm(distanceM.value), unit: 'km', tone: 'default' },
+  {
+    key: 'hr',
+    label: '❤ 心率',
+    value: hrConnected.value && currentHr.value > 0 ? String(currentHr.value) : '--',
+    unit: 'bpm',
+    tone: hrConnected.value || currentHr.value > 0 ? 'hr' : 'hr-idle',
+  },
+  {
+    key: 'cadence',
+    label: '⚡ 踏頻',
+    value: bleConnected.value || currentCadence.value > 0 ? String(currentCadence.value) : '--',
+    unit: 'rpm',
+    tone: bleConnected.value || currentCadence.value > 0 ? 'cad' : 'cad-idle',
+  },
+  { key: 'avgSpeed', label: '均速', value: avgSpeedKmh.value.toFixed(1), unit: 'km/h', tone: 'default' },
+  { key: 'maxSpeed', label: '極速', value: maxSpeedKmh.value.toFixed(1), unit: 'km/h', tone: 'default' },
+  { key: 'elevation', label: '爬升', value: String(Math.round(elevationGainM.value)), unit: 'm', tone: 'default' },
+])
+
+const activeFocusItem = computed<HudMetricItem | null>(() => (
+  focusedMetric.value ? (hudMetrics.value.find(m => m.key === focusedMetric.value) ?? null) : null
+))
+const otherMetricsTop = computed(() =>
+  hudMetrics.value.filter(m => m.key !== focusedMetric.value).slice(0, 4),
+)
+const otherMetricsBottom = computed(() =>
+  hudMetrics.value.filter(m => m.key !== focusedMetric.value).slice(4),
+)
 
 // 偵測到先前未儲存的暫存紀錄
 const pendingDraft = ref<DraftRide | null>(null)
@@ -761,7 +809,10 @@ onUnmounted(() => {
       <div class="hud-col">
         <div :class="['hud-card', `hud-${hudScaleMode}`]">
           <div class="hud-head">
-            <span class="kicker">LIVE · {{ points.length }} pts</span>
+            <div class="hud-head-left">
+              <span class="kicker">LIVE · {{ points.length }} pts</span>
+              <button type="button" class="tip-ico-btn" title="操作提示" @click="tipOpen = true">?</button>
+            </div>
             <div class="hud-badges">
               <span v-if="wakeLockActive" class="wake-badge" title="螢幕已防休眠">☀</span>
               <button
@@ -795,46 +846,100 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div class="hud-primary">
-            <div class="metric big">
-              <span class="m-lbl">時間</span>
-              <span class="m-val">{{ fmtDuration(totalSec) }}</span>
-            </div>
-            <div class="metric big">
-              <span class="m-lbl">即時</span>
-              <span class="m-val">{{ currentSpeedKmh.toFixed(1) }}<small>km/h</small></span>
-            </div>
-            <div class="metric big">
-              <span class="m-lbl">距離</span>
-              <span class="m-val">{{ fmtDistanceKm(distanceM) }}<small>km</small></span>
-            </div>
-          </div>
+          <!-- 單項數據放大模式：點擊任一格放大成超大看板，再點一下還原 -->
+          <template v-if="activeFocusItem">
+            <button
+              type="button"
+              :class="['hero-metric', `tone-${activeFocusItem.tone}`]"
+              title="點擊還原標準配置"
+              @click="focusedMetric = null"
+            >
+              <div class="hero-top">
+                <span class="hero-lbl">{{ activeFocusItem.label }}</span>
+                <span class="hero-back">⤡ 還原</span>
+              </div>
+              <div class="hero-val">
+                {{ activeFocusItem.value }}<small v-if="activeFocusItem.unit">{{ activeFocusItem.unit }}</small>
+              </div>
+            </button>
 
-          <div class="hud-sensors">
-            <div :class="['metric sensor', hrConnected || currentHr > 0 ? 'hr-active' : 'hr-idle']">
-              <span class="m-lbl">❤ 心率</span>
-              <span class="m-val">{{ hrConnected && currentHr > 0 ? currentHr : '--' }}<small>bpm</small></span>
+            <div class="hud-mini-4">
+              <button
+                v-for="m in otherMetricsTop"
+                :key="m.key"
+                type="button"
+                :class="['metric mini', `tone-${m.tone}`]"
+                @click="toggleFocusMetric(m.key)"
+              >
+                <span class="m-lbl">{{ m.label }}</span>
+                <span class="m-val">{{ m.value }}<small v-if="m.unit">{{ m.unit }}</small></span>
+              </button>
             </div>
-            <div :class="['metric sensor', bleConnected || currentCadence > 0 ? 'cadence' : 'cadence-idle']">
-              <span class="m-lbl">⚡ 踏頻</span>
-              <span class="m-val">{{ bleConnected || currentCadence > 0 ? currentCadence : '--' }}<small>rpm</small></span>
+            <div class="hud-mini-3">
+              <button
+                v-for="m in otherMetricsBottom"
+                :key="m.key"
+                type="button"
+                :class="['metric mini', `tone-${m.tone}`]"
+                @click="toggleFocusMetric(m.key)"
+              >
+                <span class="m-lbl">{{ m.label }}</span>
+                <span class="m-val">{{ m.value }}<small v-if="m.unit">{{ m.unit }}</small></span>
+              </button>
             </div>
-          </div>
+          </template>
 
-          <div class="hud-sub">
-            <div class="metric">
-              <span class="m-lbl">均速</span>
-              <span class="m-val">{{ avgSpeedKmh.toFixed(1) }}<small>km/h</small></span>
+          <!-- 標準 3 + 2 + 3 配置（點擊任一格皆可放大） -->
+          <template v-else>
+            <div class="hud-primary">
+              <button type="button" class="metric big" @click="toggleFocusMetric('time')">
+                <span class="m-lbl">時間</span>
+                <span class="m-val">{{ fmtDuration(totalSec) }}</span>
+              </button>
+              <button type="button" class="metric big tone-emerald" @click="toggleFocusMetric('speed')">
+                <span class="m-lbl">即時</span>
+                <span class="m-val">{{ currentSpeedKmh.toFixed(1) }}<small>km/h</small></span>
+              </button>
+              <button type="button" class="metric big" @click="toggleFocusMetric('distance')">
+                <span class="m-lbl">距離</span>
+                <span class="m-val">{{ fmtDistanceKm(distanceM) }}<small>km</small></span>
+              </button>
             </div>
-            <div class="metric">
-              <span class="m-lbl">極速</span>
-              <span class="m-val">{{ maxSpeedKmh.toFixed(1) }}<small>km/h</small></span>
+
+            <div class="hud-sensors">
+              <button
+                type="button"
+                :class="['metric sensor', hrConnected || currentHr > 0 ? 'hr-active' : 'hr-idle']"
+                @click="toggleFocusMetric('hr')"
+              >
+                <span class="m-lbl">❤ 心率</span>
+                <span class="m-val">{{ hrConnected && currentHr > 0 ? currentHr : '--' }}<small>bpm</small></span>
+              </button>
+              <button
+                type="button"
+                :class="['metric sensor', bleConnected || currentCadence > 0 ? 'cadence' : 'cadence-idle']"
+                @click="toggleFocusMetric('cadence')"
+              >
+                <span class="m-lbl">⚡ 踏頻</span>
+                <span class="m-val">{{ bleConnected || currentCadence > 0 ? currentCadence : '--' }}<small>rpm</small></span>
+              </button>
             </div>
-            <div class="metric">
-              <span class="m-lbl">爬升</span>
-              <span class="m-val">{{ Math.round(elevationGainM) }}<small>m</small></span>
+
+            <div class="hud-sub">
+              <button type="button" class="metric" @click="toggleFocusMetric('avgSpeed')">
+                <span class="m-lbl">均速</span>
+                <span class="m-val">{{ avgSpeedKmh.toFixed(1) }}<small>km/h</small></span>
+              </button>
+              <button type="button" class="metric" @click="toggleFocusMetric('maxSpeed')">
+                <span class="m-lbl">極速</span>
+                <span class="m-val">{{ maxSpeedKmh.toFixed(1) }}<small>km/h</small></span>
+              </button>
+              <button type="button" class="metric" @click="toggleFocusMetric('elevation')">
+                <span class="m-lbl">爬升</span>
+                <span class="m-val">{{ Math.round(elevationGainM) }}<small>m</small></span>
+              </button>
             </div>
-          </div>
+          </template>
         </div>
 
         <div class="controls">
@@ -851,12 +956,34 @@ onUnmounted(() => {
             <button class="ctrl-btn discard" @click="resetRide(false)">捨棄</button>
           </template>
         </div>
-
-        <p class="tip">
-          💡 拖拉地圖底部的「↕ 拉動調大小」可自由決定地圖或下方監測要放大（雙擊重設）；點「❤ 心率」可連手錶心率廣播，點「⚡ 踏頻」可連藍牙踏頻器（iPhone 請用 Bluefy；Android 用 Chrome）。
-        </p>
       </div>
     </div>
+
+    <!-- 操作說明彈窗（點 ? 開啟） -->
+    <Teleport to="body">
+      <div v-if="tipOpen" class="modal-overlay" @click.self="tipOpen = false">
+        <div class="save-modal tip-modal">
+          <header class="modal-head">
+            <div>
+              <p class="kicker">CYCLING HUD GUIDE</p>
+              <h3>即時騎乘小提示</h3>
+            </div>
+            <button type="button" class="ico-close" @click="tipOpen = false">×</button>
+          </header>
+          <div class="modal-body">
+            <ul class="tip-list">
+              <li><strong>單項放大顯示</strong>：直接點擊任一數據方塊（如即時速度、踏頻、心率），可放大成超大看板；再點一次即可還原。</li>
+              <li><strong>調整地圖與儀表比例</strong>：上下拖拉地圖底部的「↕ 拉動調大小」可自由調整高度（雙擊重設）；把地圖拉小時，下方監測字體會自動再放大。</li>
+              <li><strong>藍牙踏頻 / 心率</strong>：點「⚡ 踏頻」連 Magene S3+ / S314（綠燈踏頻模式）；點「❤ 心率」連標準 BLE 心率帶或獨立廣播裝置（iPhone 請用 Bluefy；Android 用 Chrome）。</li>
+              <li><strong>防休眠與省電</strong>：錄製中已自動啟用螢幕常亮；若習慣放口袋鎖屏，建議用碼錶／App 錄完後切到「⬆ 匯入 GPX」。</li>
+            </ul>
+          </div>
+          <footer class="modal-foot">
+            <button type="button" class="btn-primary small" @click="tipOpen = false">知道了</button>
+          </footer>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- 儲存騎乘彈窗 -->
     <Teleport to="body">
@@ -1069,6 +1196,22 @@ onUnmounted(() => {
   display: flex; flex-direction: column; gap: 10px;
 }
 .hud-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hud-head-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.tip-ico-btn {
+  width: 19px; height: 19px;
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.22);
+  background: rgba(255,255,255,.06);
+  color: rgba(255,255,255,.72);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.tip-ico-btn:hover { background: rgba(255,255,255,.16); color: #fff; border-color: rgba(255,255,255,.45); }
 .hud-badges { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .kicker { font-size: 10px; letter-spacing: .2em; color: rgba(255,255,255,.52); margin: 0; font-weight: 600; white-space: nowrap; }
 .wake-badge {
@@ -1173,20 +1316,28 @@ onUnmounted(() => {
 }
 .metric {
   min-width: 0;
+  width: 100%;
   background: #090909;
   border: 1px solid rgba(255,255,255,.10);
   border-radius: var(--r-sm);
-  padding: 9px 11px;
+  padding: 10px 11px;
   display: flex; flex-direction: column; gap: 3px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .12s, background .12s, transform .06s;
 }
-.metric.big { padding: 10px 10px; }
+.metric:hover { border-color: rgba(255,255,255,.28); }
+.metric:active { transform: scale(.97); }
+.metric.big { padding: 11px 10px; }
+.metric.tone-emerald { border-color: rgba(0, 209, 138, .28); }
+.metric.tone-emerald .m-val { color: #34d399; }
 .metric.sensor {
   flex-direction: row;
   align-items: baseline;
   justify-content: space-between;
-  padding: 9px 12px;
+  padding: 10px 12px;
 }
-.metric.sensor .m-val { font-size: 21px; }
+.metric.sensor .m-val { font-size: 23px; }
 .m-lbl { font-size: 10.5px; color: rgba(255,255,255,.60); letter-spacing: .06em; }
 .m-val {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
@@ -1196,8 +1347,78 @@ onUnmounted(() => {
   line-height: 1.1;
   white-space: nowrap;
 }
-.metric.big .m-val { font-size: 19px; }
+.metric.big .m-val { font-size: 20px; }
 .m-val small { font-size: 10px; font-weight: 400; color: rgba(255,255,255,.55); margin-left: 2px; }
+
+/* 單項數據放大看板 */
+.hero-metric {
+  width: 100%;
+  background: #090909;
+  border: 1px solid rgba(255,255,255,.22);
+  border-radius: var(--r-md);
+  padding: 12px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+  transition: transform .06s, border-color .12s;
+}
+.hero-metric:active { transform: scale(.985); }
+.hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.hero-lbl {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  color: rgba(255,255,255,.72);
+}
+.hero-back {
+  font-size: 10.5px;
+  color: rgba(255,255,255,.48);
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,.14);
+}
+.hero-val {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: clamp(44px, 12.5vw, 58px);
+  font-weight: 700;
+  line-height: 1.02;
+  color: var(--tx-1);
+  text-align: center;
+  white-space: nowrap;
+}
+.hero-val small {
+  font-size: 16px;
+  font-weight: 500;
+  color: rgba(255,255,255,.58);
+  margin-left: 6px;
+}
+.hero-metric.tone-emerald { border-color: rgba(0, 209, 138, .5); background: rgba(0, 209, 138, .07); }
+.hero-metric.tone-emerald .hero-lbl, .hero-metric.tone-emerald .hero-val { color: #34d399; }
+.hero-metric.tone-hr { border-color: rgba(251, 113, 133, .55); background: rgba(251, 113, 133, .08); }
+.hero-metric.tone-hr .hero-lbl { color: #fda4af; }
+.hero-metric.tone-hr .hero-val { color: #fb7185; }
+.hero-metric.tone-hr-idle .hero-lbl { color: rgba(253, 164, 175, .75); }
+.hero-metric.tone-cad { border-color: rgba(56, 189, 248, .55); background: rgba(56, 189, 248, .08); }
+.hero-metric.tone-cad .hero-lbl { color: #7dd3fc; }
+.hero-metric.tone-cad .hero-val { color: #38bdf8; }
+.hero-metric.tone-cad-idle .hero-lbl { color: rgba(125, 211, 252, .75); }
+
+.hud-mini-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.hud-mini-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.metric.mini { padding: 7px 4px; align-items: center; text-align: center; gap: 2px; }
+.metric.mini .m-lbl { font-size: 9.5px; }
+.metric.mini .m-val { font-size: 14px; }
+.metric.mini .m-val small { font-size: 8.5px; }
+.metric.mini.tone-hr .m-val { color: #fb7185; }
+.metric.mini.tone-cad .m-val { color: #38bdf8; }
+.metric.mini.tone-hr-idle .m-val, .metric.mini.tone-cad-idle .m-val { color: rgba(255,255,255,.45); }
 
 .controls { display: flex; gap: 8px; flex-wrap: wrap; }
 .ctrl-btn {
@@ -1218,30 +1439,34 @@ onUnmounted(() => {
 
 @media (max-width: 767px) {
   .hud-col { gap: 8px; }
-  .hud-card { padding: 10px 10px; gap: 7px; }
+  .hud-card { padding: 11px 10px; gap: 8px; }
   .hud-primary { grid-template-columns: 1.24fr 1fr 1fr; gap: 6px; }
-  .metric.big { padding: 8px 6px; gap: 3px; align-items: center; text-align: center; }
-  .metric.big .m-lbl { font-size: 10px; }
-  .metric.big .m-val { font-size: clamp(16px, 4.4vw, 20px); }
+  .metric.big { padding: 10px 6px; gap: 4px; align-items: center; text-align: center; }
+  .metric.big .m-lbl { font-size: 10.5px; }
+  .metric.big .m-val { font-size: clamp(17px, 4.7vw, 22px); }
   .metric.big .m-val small { font-size: 9.5px; }
   .hud-sensors { gap: 6px; }
-  .metric.sensor { padding: 8px 11px; }
-  .metric.sensor .m-val { font-size: 21px; }
+  .metric.sensor { padding: 10px 12px; }
+  .metric.sensor .m-lbl { font-size: 11.5px; }
+  .metric.sensor .m-val { font-size: 24px; }
   .hud-sub { grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  .hud-sub .metric { padding: 7px 4px; align-items: center; text-align: center; gap: 2px; }
-  .hud-sub .m-lbl { font-size: 10px; }
-  .hud-sub .m-val { font-size: 16px; }
+  .hud-sub .metric { padding: 9px 4px; align-items: center; text-align: center; gap: 3px; }
+  .hud-sub .m-lbl { font-size: 10.5px; }
+  .hud-sub .m-val { font-size: 18px; }
   .hud-sub .m-val small { font-size: 9.5px; }
 
   /* 把地圖拉小時自動切換成大字儀表模式，車把上更好讀 */
-  .hud-card.hud-large { padding: 12px 11px; gap: 9px; }
-  .hud-card.hud-large .metric.big { padding: 12px 6px; gap: 5px; }
-  .hud-card.hud-large .metric.big .m-val { font-size: clamp(18px, 5.1vw, 23px); }
-  .hud-card.hud-large .metric.sensor { padding: 12px 14px; }
-  .hud-card.hud-large .metric.sensor .m-lbl { font-size: 12px; }
-  .hud-card.hud-large .metric.sensor .m-val { font-size: 28px; }
-  .hud-card.hud-large .hud-sub .metric { padding: 10px 4px; }
-  .hud-card.hud-large .hud-sub .m-val { font-size: 19px; }
+  .hud-card.hud-large { padding: 13px 11px; gap: 10px; }
+  .hud-card.hud-large .metric.big { padding: 14px 6px; gap: 6px; }
+  .hud-card.hud-large .metric.big .m-lbl { font-size: 11.5px; }
+  .hud-card.hud-large .metric.big .m-val { font-size: clamp(19px, 5.4vw, 25px); }
+  .hud-card.hud-large .metric.sensor { padding: 14px 15px; }
+  .hud-card.hud-large .metric.sensor .m-lbl { font-size: 13px; }
+  .hud-card.hud-large .metric.sensor .m-val { font-size: 32px; }
+  .hud-card.hud-large .hud-sub .metric { padding: 12px 4px; gap: 4px; }
+  .hud-card.hud-large .hud-sub .m-lbl { font-size: 11.5px; }
+  .hud-card.hud-large .hud-sub .m-val { font-size: 22px; }
+  .hud-card.hud-large .hero-val { font-size: clamp(50px, 14.5vw, 66px); }
 
   /* 把地圖拉大時精簡儀表高度，留更多空間給地圖 */
   .hud-card.hud-compact { padding: 8px 9px; gap: 5px; }
@@ -1252,20 +1477,20 @@ onUnmounted(() => {
   .hud-card.hud-compact .hud-sub .metric { padding: 5px 4px; }
   .hud-card.hud-compact .hud-sub .m-val { font-size: 14px; }
 
-  .ctrl-btn { height: 46px; font-size: 15px; }
-  .tip { font-size: 11px; padding: 8px 10px; }
+  .ctrl-btn { height: 48px; font-size: 15.5px; }
 }
 
-.tip {
+.tip-list {
   margin: 0;
-  font-size: 12px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
   line-height: 1.65;
-  color: rgba(255,255,255,.58);
-  padding: 10px 12px;
-  background: rgba(255,255,255,.025);
-  border: 1px solid rgba(255,255,255,.08);
-  border-radius: var(--r-sm);
+  color: rgba(255,255,255,.82);
 }
+.tip-list strong { color: var(--tx-1); }
 
 /* Save modal */
 .modal-overlay {
