@@ -16,6 +16,7 @@ const emit = defineEmits<{
 
 const DRAFT_KEY = 'lenbot_cycling_draft_v1'
 const MAP_H_KEY = 'lenbot_cycling_map_h_v1'
+const HUD_SCALE_KEY = 'lenbot_cycling_hud_scale_v1'
 
 // 狀態
 const status = ref<'idle' | 'recording' | 'paused'>('idle')
@@ -142,30 +143,33 @@ async function toggleHr() {
   }
 }
 
-// 地圖高度拖拉調整（自動記憶偏好，並連動下方監測儀表字體大小）
+// 地圖與儀表板高度獨立拖拉調整（自動記憶偏好）
 const customMapHeight = ref<number | null>(null)
 const resizingMap = ref(false)
 let resizeRaf = 0
+
+const hudScale = ref<number>(1)
+const resizingHud = ref(false)
 
 const mapCanvasStyle = computed(() => (
   customMapHeight.value !== null ? { height: `${customMapHeight.value}px` } : undefined
 ))
 
-// 當使用者把地圖拉小時自動放大下方監測字體；拉大地圖時自動精簡儀表
-const hudScaleMode = computed<'large' | 'normal' | 'compact'>(() => {
-  if (customMapHeight.value === null) return 'normal'
-  if (customMapHeight.value <= 205) return 'large'
-  if (customMapHeight.value >= 340) return 'compact'
-  return 'normal'
-})
+const hudCardStyle = computed(() => ({
+  '--hud-k': hudScale.value.toFixed(3),
+}))
 
-function loadSavedMapHeight() {
+function loadSavedLayout() {
   try {
-    const raw = localStorage.getItem(MAP_H_KEY)
-    if (!raw) return
-    const v = Number(raw)
-    if (Number.isFinite(v) && v >= 110 && v <= 640) {
-      customMapHeight.value = Math.round(v)
+    const rawH = localStorage.getItem(MAP_H_KEY)
+    if (rawH) {
+      const v = Number(rawH)
+      if (Number.isFinite(v) && v >= 110 && v <= 640) customMapHeight.value = Math.round(v)
+    }
+    const rawS = localStorage.getItem(HUD_SCALE_KEY)
+    if (rawS) {
+      const s = Number(rawS)
+      if (Number.isFinite(s) && s >= 0.8 && s <= 1.6) hudScale.value = Math.round(s * 100) / 100
     }
   } catch { /* ignore */ }
 }
@@ -177,10 +181,22 @@ function saveMapHeight(h: number | null) {
   } catch { /* ignore */ }
 }
 
+function saveHudScale(s: number) {
+  try {
+    if (Math.abs(s - 1) < 0.01) localStorage.removeItem(HUD_SCALE_KEY)
+    else localStorage.setItem(HUD_SCALE_KEY, s.toFixed(2))
+  } catch { /* ignore */ }
+}
+
 function resetMapHeight() {
   customMapHeight.value = null
   saveMapHeight(null)
   nextTick(() => map?.invalidateSize({ pan: false }))
+}
+
+function resetHudScale() {
+  hudScale.value = 1
+  saveHudScale(1)
 }
 
 function startResizeMap(e: PointerEvent) {
@@ -210,6 +226,32 @@ function startResizeMap(e: PointerEvent) {
     resizingMap.value = false
     if (customMapHeight.value !== null) saveMapHeight(customMapHeight.value)
     nextTick(() => map?.invalidateSize({ pan: false }))
+  }
+
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
+}
+
+function startResizeHud(e: PointerEvent) {
+  e.preventDefault()
+  const startY = e.clientY
+  const startScale = hudScale.value
+  resizingHud.value = true
+
+  const onMove = (ev: PointerEvent) => {
+    // 往下拉約 180px 對應放大 0.6 倍，手感滑順
+    const delta = (ev.clientY - startY) / 260
+    const next = Math.max(0.8, Math.min(1.6, startScale + delta))
+    hudScale.value = Math.round(next * 100) / 100
+  }
+
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+    resizingHud.value = false
+    saveHudScale(hudScale.value)
   }
 
   window.addEventListener('pointermove', onMove)
@@ -723,7 +765,7 @@ function resetRide(silent = false) {
 
 onMounted(() => {
   bleSupported.value = isWebBluetoothSupported()
-  loadSavedMapHeight()
+  loadSavedLayout()
   loadSavedDraft()
   initMap()
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -786,7 +828,7 @@ onUnmounted(() => {
           :class="['map-canvas', { 'map-dark': mapTheme === 'dark' }]"
         />
 
-        <!-- 上下拖拉調整地圖與儀表板比例（雙擊可重設預設） -->
+        <!-- 上下拖拉調整地圖高度（雙擊可重設預設） -->
         <div
           :class="['map-resizer', { active: resizingMap }]"
           title="上下拖拉調整地圖大小（雙擊重設）"
@@ -795,10 +837,8 @@ onUnmounted(() => {
         >
           <span class="resizer-pill" />
           <span class="resizer-hint">
-            <template v-if="resizingMap">
-              {{ hudScaleMode === 'large' ? '放大儀表' : hudScaleMode === 'compact' ? '放大地圖' : '標準比例' }} · {{ customMapHeight }}px
-            </template>
-            <template v-else>↕ 拉動調大小</template>
+            <template v-if="resizingMap">地圖高度 · {{ customMapHeight }}px</template>
+            <template v-else>↕ 拉動調地圖大小</template>
           </span>
         </div>
 
@@ -807,7 +847,7 @@ onUnmounted(() => {
 
       <!-- 儀表板 + 控制列 -->
       <div class="hud-col">
-        <div :class="['hud-card', `hud-${hudScaleMode}`]">
+        <div class="hud-card" :style="hudCardStyle">
           <div class="hud-head">
             <div class="hud-head-left">
               <span class="kicker">LIVE · {{ points.length }} pts</span>
@@ -940,6 +980,20 @@ onUnmounted(() => {
               </button>
             </div>
           </template>
+
+          <!-- 上下拖拉調整資訊欄位大小（雙擊重設 100%） -->
+          <div
+            :class="['hud-resizer', { active: resizingHud }]"
+            title="上下拖拉調整資訊欄大小（雙擊重設）"
+            @pointerdown="startResizeHud"
+            @dblclick="resetHudScale"
+          >
+            <span class="resizer-pill" />
+            <span class="resizer-hint">
+              <template v-if="resizingHud">資訊大小 · {{ Math.round(hudScale * 100) }}%</template>
+              <template v-else>↕ 拉動調資訊大小</template>
+            </span>
+          </div>
         </div>
 
         <div class="controls">
@@ -973,7 +1027,7 @@ onUnmounted(() => {
           <div class="modal-body">
             <ul class="tip-list">
               <li><strong>單項放大顯示</strong>：直接點擊任一數據方塊（如即時速度、踏頻、心率），可放大成超大看板；再點一次即可還原。</li>
-              <li><strong>調整地圖與儀表比例</strong>：上下拖拉地圖底部的「↕ 拉動調大小」可自由調整高度（雙擊重設）；把地圖拉小時，下方監測字體會自動再放大。</li>
+              <li><strong>自由調整大小</strong>：地圖底部與資訊欄底部都各有拖拉條，可分別上下拖拉調整高度與字體大小（雙擊即可重設預設）。</li>
               <li><strong>藍牙踏頻 / 心率</strong>：點「⚡ 踏頻」連 Magene S3+ / S314（綠燈踏頻模式）；點「❤ 心率」連標準 BLE 心率帶或獨立廣播裝置（iPhone 請用 Bluefy；Android 用 Chrome）。</li>
               <li><strong>防休眠與省電</strong>：錄製中已自動啟用螢幕常亮；若習慣放口袋鎖屏，建議用碼錶／App 錄完後切到「⬆ 匯入 GPX」。</li>
             </ul>
@@ -1189,11 +1243,13 @@ onUnmounted(() => {
 /* HUD */
 .hud-col { display: flex; flex-direction: column; gap: 10px; }
 .hud-card {
+  --hud-k: 1;
   background: #121212;
   border: 1px solid rgba(255,255,255,.14);
   border-radius: var(--r-md);
-  padding: 14px 16px;
-  display: flex; flex-direction: column; gap: 10px;
+  padding: 13px 14px 0;
+  display: flex; flex-direction: column; gap: calc(9px * var(--hud-k));
+  overflow: hidden;
 }
 .hud-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .hud-head-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
@@ -1320,35 +1376,55 @@ onUnmounted(() => {
   background: #090909;
   border: 1px solid rgba(255,255,255,.10);
   border-radius: var(--r-sm);
-  padding: 10px 11px;
-  display: flex; flex-direction: column; gap: 3px;
+  padding: calc(10px * var(--hud-k)) 10px;
+  display: flex; flex-direction: column; gap: calc(3px * var(--hud-k));
   text-align: left;
   cursor: pointer;
   transition: border-color .12s, background .12s, transform .06s;
 }
 .metric:hover { border-color: rgba(255,255,255,.28); }
 .metric:active { transform: scale(.97); }
-.metric.big { padding: 11px 10px; }
+.metric.big { padding: calc(11px * var(--hud-k)) 10px; }
 .metric.tone-emerald { border-color: rgba(0, 209, 138, .28); }
 .metric.tone-emerald .m-val { color: #34d399; }
 .metric.sensor {
   flex-direction: row;
   align-items: baseline;
   justify-content: space-between;
-  padding: 10px 12px;
+  padding: calc(10px * var(--hud-k)) 12px;
 }
-.metric.sensor .m-val { font-size: 23px; }
-.m-lbl { font-size: 10.5px; color: rgba(255,255,255,.60); letter-spacing: .06em; }
+.metric.sensor .m-lbl { font-size: min(calc(11px * var(--hud-k)), 15px); }
+.metric.sensor .m-val { font-size: min(calc(23px * var(--hud-k)), 38px); }
+.m-lbl { font-size: min(calc(10.5px * var(--hud-k)), 14px); color: rgba(255,255,255,.60); letter-spacing: .06em; }
 .m-val {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 18px;
+  font-size: min(calc(18px * var(--hud-k)), 26px);
   font-weight: 600;
   color: var(--tx-1);
   line-height: 1.1;
   white-space: nowrap;
 }
-.metric.big .m-val { font-size: 20px; }
-.m-val small { font-size: 10px; font-weight: 400; color: rgba(255,255,255,.55); margin-left: 2px; }
+.metric.big .m-val { font-size: min(calc(20px * var(--hud-k)), 26px); }
+.m-val small { font-size: min(calc(10px * var(--hud-k)), 13px); font-weight: 400; color: rgba(255,255,255,.55); margin-left: 2px; }
+
+/* 資訊欄底部拖拉條 */
+.hud-resizer {
+  margin: 2px -14px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 24px;
+  background: #151515;
+  border-top: 1px solid rgba(255,255,255,.09);
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  transition: background .12s;
+}
+.hud-resizer:hover, .hud-resizer.active { background: rgba(56, 189, 248, .12); }
+.hud-resizer.active .resizer-pill { width: 48px; background: #38bdf8; }
+.hud-resizer.active .resizer-hint { color: #7dd3fc; }
 
 /* 單項數據放大看板 */
 .hero-metric {
@@ -1356,10 +1432,10 @@ onUnmounted(() => {
   background: #090909;
   border: 1px solid rgba(255,255,255,.22);
   border-radius: var(--r-md);
-  padding: 12px 16px 14px;
+  padding: calc(12px * var(--hud-k)) 16px calc(15px * var(--hud-k));
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: calc(6px * var(--hud-k));
   text-align: left;
   cursor: pointer;
   transition: transform .06s, border-color .12s;
@@ -1372,7 +1448,7 @@ onUnmounted(() => {
   gap: 8px;
 }
 .hero-lbl {
-  font-size: 13px;
+  font-size: min(calc(13px * var(--hud-k)), 18px);
   font-weight: 600;
   letter-spacing: .08em;
   color: rgba(255,255,255,.72);
@@ -1386,7 +1462,7 @@ onUnmounted(() => {
 }
 .hero-val {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: clamp(44px, 12.5vw, 58px);
+  font-size: min(calc(48px * var(--hud-k)), 74px);
   font-weight: 700;
   line-height: 1.02;
   color: var(--tx-1);
@@ -1394,7 +1470,7 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 .hero-val small {
-  font-size: 16px;
+  font-size: min(calc(16px * var(--hud-k)), 22px);
   font-weight: 500;
   color: rgba(255,255,255,.58);
   margin-left: 6px;
@@ -1412,9 +1488,9 @@ onUnmounted(() => {
 
 .hud-mini-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .hud-mini-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-.metric.mini { padding: 7px 4px; align-items: center; text-align: center; gap: 2px; }
-.metric.mini .m-lbl { font-size: 9.5px; }
-.metric.mini .m-val { font-size: 14px; }
+.metric.mini { padding: calc(7px * var(--hud-k)) 4px; align-items: center; text-align: center; gap: 2px; }
+.metric.mini .m-lbl { font-size: min(calc(9.5px * var(--hud-k)), 12.5px); }
+.metric.mini .m-val { font-size: min(calc(14px * var(--hud-k)), 19px); }
 .metric.mini .m-val small { font-size: 8.5px; }
 .metric.mini.tone-hr .m-val { color: #fb7185; }
 .metric.mini.tone-cad .m-val { color: #38bdf8; }
@@ -1439,44 +1515,22 @@ onUnmounted(() => {
 
 @media (max-width: 767px) {
   .hud-col { gap: 8px; }
-  .hud-card { padding: 11px 10px; gap: 8px; }
+  .hud-card { padding: 10px 10px 0; gap: calc(7px * var(--hud-k)); }
+  .hud-resizer { margin: 2px -10px 0; height: 26px; }
   .hud-primary { grid-template-columns: 1.24fr 1fr 1fr; gap: 6px; }
-  .metric.big { padding: 10px 6px; gap: 4px; align-items: center; text-align: center; }
-  .metric.big .m-lbl { font-size: 10.5px; }
-  .metric.big .m-val { font-size: clamp(17px, 4.7vw, 22px); }
-  .metric.big .m-val small { font-size: 9.5px; }
+  .metric.big { padding: calc(10px * var(--hud-k)) 5px; gap: calc(4px * var(--hud-k)); align-items: center; text-align: center; }
+  .metric.big .m-lbl { font-size: min(calc(10.5px * var(--hud-k)), 14px); }
+  .metric.big .m-val { font-size: min(calc(18px * var(--hud-k)), 23px); }
+  .metric.big .m-val small { font-size: min(calc(9.5px * var(--hud-k)), 12px); }
   .hud-sensors { gap: 6px; }
-  .metric.sensor { padding: 10px 12px; }
-  .metric.sensor .m-lbl { font-size: 11.5px; }
-  .metric.sensor .m-val { font-size: 24px; }
+  .metric.sensor { padding: calc(10px * var(--hud-k)) 12px; }
+  .metric.sensor .m-lbl { font-size: min(calc(11.5px * var(--hud-k)), 16px); }
+  .metric.sensor .m-val { font-size: min(calc(24px * var(--hud-k)), 38px); }
   .hud-sub { grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  .hud-sub .metric { padding: 9px 4px; align-items: center; text-align: center; gap: 3px; }
-  .hud-sub .m-lbl { font-size: 10.5px; }
-  .hud-sub .m-val { font-size: 18px; }
-  .hud-sub .m-val small { font-size: 9.5px; }
-
-  /* 把地圖拉小時自動切換成大字儀表模式，車把上更好讀 */
-  .hud-card.hud-large { padding: 13px 11px; gap: 10px; }
-  .hud-card.hud-large .metric.big { padding: 14px 6px; gap: 6px; }
-  .hud-card.hud-large .metric.big .m-lbl { font-size: 11.5px; }
-  .hud-card.hud-large .metric.big .m-val { font-size: clamp(19px, 5.4vw, 25px); }
-  .hud-card.hud-large .metric.sensor { padding: 14px 15px; }
-  .hud-card.hud-large .metric.sensor .m-lbl { font-size: 13px; }
-  .hud-card.hud-large .metric.sensor .m-val { font-size: 32px; }
-  .hud-card.hud-large .hud-sub .metric { padding: 12px 4px; gap: 4px; }
-  .hud-card.hud-large .hud-sub .m-lbl { font-size: 11.5px; }
-  .hud-card.hud-large .hud-sub .m-val { font-size: 22px; }
-  .hud-card.hud-large .hero-val { font-size: clamp(50px, 14.5vw, 66px); }
-
-  /* 把地圖拉大時精簡儀表高度，留更多空間給地圖 */
-  .hud-card.hud-compact { padding: 8px 9px; gap: 5px; }
-  .hud-card.hud-compact .metric.big { padding: 6px 4px; gap: 2px; }
-  .hud-card.hud-compact .metric.big .m-val { font-size: clamp(14px, 3.9vw, 17px); }
-  .hud-card.hud-compact .metric.sensor { padding: 6px 10px; }
-  .hud-card.hud-compact .metric.sensor .m-val { font-size: 17px; }
-  .hud-card.hud-compact .hud-sub .metric { padding: 5px 4px; }
-  .hud-card.hud-compact .hud-sub .m-val { font-size: 14px; }
-
+  .hud-sub .metric { padding: calc(9px * var(--hud-k)) 4px; align-items: center; text-align: center; gap: calc(3px * var(--hud-k)); }
+  .hud-sub .m-lbl { font-size: min(calc(10.5px * var(--hud-k)), 14px); }
+  .hud-sub .m-val { font-size: min(calc(18px * var(--hud-k)), 25px); }
+  .hud-sub .m-val small { font-size: min(calc(9.5px * var(--hud-k)), 12px); }
   .ctrl-btn { height: 48px; font-size: 15.5px; }
 }
 
