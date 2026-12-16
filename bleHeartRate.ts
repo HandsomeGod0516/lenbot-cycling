@@ -11,10 +11,26 @@
  *     - Characteristic 0x2A19 (battery_level): uint8 (0..100%)
  */
 
-const HR_SERVICE = 0x180d
-const HR_MEASUREMENT = 0x2a37
-const BATTERY_SERVICE = 0x180f
-const BATTERY_LEVEL = 0x2a19
+const HR_SERVICE_UUID = '0000180d-0000-1000-8000-00805f9b34fb'
+const HR_MEASUREMENT_UUID = '00002a37-0000-1000-8000-00805f9b34fb'
+const BATTERY_SERVICE_UUID = '0000180f-0000-1000-8000-00805f9b34fb'
+const BATTERY_LEVEL_UUID = '00002a19-0000-1000-8000-00805f9b34fb'
+
+async function getServiceCompat(server: any, uuids: Array<string | number>) {
+  let lastErr: any = null
+  for (const u of uuids) {
+    try { return await server.getPrimaryService(u) } catch (e) { lastErr = e }
+  }
+  throw lastErr || new Error('找不到藍牙心率服務 (0x180D)')
+}
+
+async function getCharCompat(service: any, uuids: Array<string | number>) {
+  let lastErr: any = null
+  for (const u of uuids) {
+    try { return await service.getCharacteristic(u) } catch (e) { lastErr = e }
+  }
+  throw lastErr || new Error('找不到藍牙心率特徵值 (0x2A37)')
+}
 
 export interface BleHeartRateCallbacks {
   onBpm: (bpm: number) => void
@@ -47,16 +63,16 @@ export class BleHeartRateClient {
     try {
       const bt = (navigator as any).bluetooth
       const device = await bt.requestDevice({
-        filters: [{ services: [HR_SERVICE] }],
-        optionalServices: [BATTERY_SERVICE],
+        acceptAllDevices: true,
+        optionalServices: [HR_SERVICE_UUID, BATTERY_SERVICE_UUID],
       })
 
       this.device = device
       device.addEventListener('gattserverdisconnected', this.handleDisconnected)
 
       const server = await device.gatt.connect()
-      const service = await server.getPrimaryService(HR_SERVICE)
-      const char = await service.getCharacteristic(HR_MEASUREMENT)
+      const service = await getServiceCompat(server, [HR_SERVICE_UUID, 'heart_rate', 0x180d])
+      const char = await getCharCompat(service, [HR_MEASUREMENT_UUID, 'heart_rate_measurement', 0x2a37])
       this.char = char
 
       this.lastSignalMs = Date.now()
@@ -64,8 +80,8 @@ export class BleHeartRateClient {
       await char.startNotifications()
 
       try {
-        const batSvc = await server.getPrimaryService(BATTERY_SERVICE)
-        const batChar = await batSvc.getCharacteristic(BATTERY_LEVEL)
+        const batSvc = await getServiceCompat(server, [BATTERY_SERVICE_UUID, 'battery_service', 0x180f])
+        const batChar = await getCharCompat(batSvc, [BATTERY_LEVEL_UUID, 'battery_level', 0x2a19])
         const batVal: DataView = await batChar.readValue()
         if (batVal.byteLength >= 1) {
           this.cb.onBattery?.(batVal.getUint8(0))
@@ -79,7 +95,7 @@ export class BleHeartRateClient {
       return true
     } catch (e: any) {
       if (e?.name === 'NotFoundError') return false
-      this.cb.onError?.(e?.message || '心率藍牙連線失敗，請確認手錶已開啟「心率廣播」後再試')
+      this.cb.onError?.(`心率藍牙連線失敗：${e?.message || '請確認裝置已開啟心率廣播後再試'}`)
       return false
     }
   }

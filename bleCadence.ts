@@ -10,10 +10,27 @@
  *     - Characteristic 0x2A19 (battery_level): uint8 (0..100%)
  */
 
-const CSC_SERVICE = 0x1816
-const CSC_MEASUREMENT = 0x2a5b
-const BATTERY_SERVICE = 0x180f
-const BATTERY_LEVEL = 0x2a19
+// 使用完整 128-bit 小寫 UUID 字串以相容 iOS Bluefy 與各版 Chrome
+const CSC_SERVICE_UUID = '00001816-0000-1000-8000-00805f9b34fb'
+const CSC_MEASUREMENT_UUID = '00002a5b-0000-1000-8000-00805f9b34fb'
+const BATTERY_SERVICE_UUID = '0000180f-0000-1000-8000-00805f9b34fb'
+const BATTERY_LEVEL_UUID = '00002a19-0000-1000-8000-00805f9b34fb'
+
+async function getServiceCompat(server: any, uuids: Array<string | number>) {
+  let lastErr: any = null
+  for (const u of uuids) {
+    try { return await server.getPrimaryService(u) } catch (e) { lastErr = e }
+  }
+  throw lastErr || new Error('找不到藍牙踏頻服務 (0x1816)')
+}
+
+async function getCharCompat(service: any, uuids: Array<string | number>) {
+  let lastErr: any = null
+  for (const u of uuids) {
+    try { return await service.getCharacteristic(u) } catch (e) { lastErr = e }
+  }
+  throw lastErr || new Error('找不到藍牙踏頻特徵值 (0x2A5B)')
+}
 
 export interface BleCadenceCallbacks {
   onRpm: (rpm: number) => void
@@ -48,17 +65,18 @@ export class BleCadenceClient {
 
     try {
       const bt = (navigator as any).bluetooth
+      // 使用 acceptAllDevices 避免 Magene S3+/S314 廣播封包未帶 0x1816 或 Bluefy 過濾器漏抓
       const device = await bt.requestDevice({
-        filters: [{ services: [CSC_SERVICE] }],
-        optionalServices: [BATTERY_SERVICE],
+        acceptAllDevices: true,
+        optionalServices: [CSC_SERVICE_UUID, BATTERY_SERVICE_UUID],
       })
 
       this.device = device
       device.addEventListener('gattserverdisconnected', this.handleDisconnected)
 
       const server = await device.gatt.connect()
-      const service = await server.getPrimaryService(CSC_SERVICE)
-      const char = await service.getCharacteristic(CSC_MEASUREMENT)
+      const service = await getServiceCompat(server, [CSC_SERVICE_UUID, 'cycling_speed_and_cadence', 0x1816])
+      const char = await getCharCompat(service, [CSC_MEASUREMENT_UUID, 'csc_measurement', 0x2a5b])
       this.char = char
 
       this.prevRevs = null
@@ -71,8 +89,8 @@ export class BleCadenceClient {
 
       // 嘗試讀取電池電量（非所有感測器都有開放，失敗不影響踏頻）
       try {
-        const batSvc = await server.getPrimaryService(BATTERY_SERVICE)
-        const batChar = await batSvc.getCharacteristic(BATTERY_LEVEL)
+        const batSvc = await getServiceCompat(server, [BATTERY_SERVICE_UUID, 'battery_service', 0x180f])
+        const batChar = await getCharCompat(batSvc, [BATTERY_LEVEL_UUID, 'battery_level', 0x2a19])
         const batVal: DataView = await batChar.readValue()
         if (batVal.byteLength >= 1) {
           this.cb.onBattery?.(batVal.getUint8(0))
@@ -88,7 +106,8 @@ export class BleCadenceClient {
     } catch (e: any) {
       // 使用者主動取消選取視窗不算錯誤
       if (e?.name === 'NotFoundError') return false
-      this.cb.onError?.(e?.message || '藍牙連線失敗，請轉動曲柄喚醒感測器後再試')
+      const detail = e?.message || String(e || '')
+      this.cb.onError?.(`藍牙踏頻連線失敗：${detail || '請先關閉邁金 App、搖晃/轉動感測器喚醒後再試'}`)
       return false
     }
   }
@@ -147,10 +166,10 @@ export class BleCadenceClient {
     const hasWheel = (flags & 0x01) !== 0
     const hasCrank = (flags & 0x02) !== 0
     if (!hasCrank) {
-      // 使用者可能把 S3+/S314 切成「速度模式 (紅燈)」而非「踏頻模式 (綠燈)」
+      // 使用者可能把 Magene S3+/S314 留在「速度模式 (綠燈)」而非「踏頻模式 (紅燈)」
       if (!this.wrongModeWarned) {
         this.wrongModeWarned = true
-        this.cb.onError?.('此感測器目前未送出踏頻訊號（請確認已切為綠燈「踏頻模式」）')
+        this.cb.onError?.('此感測器目前為「速度模式（綠燈）」，請切換為「紅燈＝踏頻模式」（重裝電池或在邁金 App 切換）')
       }
       return
     }

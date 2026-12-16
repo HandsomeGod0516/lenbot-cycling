@@ -1028,7 +1028,7 @@ onUnmounted(() => {
             <ul class="tip-list">
               <li><strong>單項放大顯示</strong>：直接點擊任一數據方塊（如即時速度、踏頻、心率），可放大成超大看板；再點一次即可還原。</li>
               <li><strong>自由調整大小</strong>：地圖底部與資訊欄底部都各有拖拉條，可分別上下拖拉調整高度與字體大小（雙擊即可重設預設）。</li>
-              <li><strong>藍牙踏頻 / 心率</strong>：點「⚡ 踏頻」連 Magene S3+ / S314（綠燈踏頻模式）；點「❤ 心率」連標準 BLE 心率帶或獨立廣播裝置（iPhone 請用 Bluefy；Android 用 Chrome）。</li>
+              <li><strong>藍牙踏頻 / 心率</strong>：點「⚡ 踏頻」連 Magene S3+ / S314（<strong>紅燈＝踏頻模式</strong>，綠燈為速度模式）；點「❤ 心率」連標準 BLE 心率帶或獨立廣播裝置（iPhone 請用 Bluefy；Android 用 Chrome）。</li>
               <li><strong>防休眠與省電</strong>：錄製中已自動啟用螢幕常亮；若習慣放口袋鎖屏，建議用碼錶／App 錄完後切到「⬆ 匯入 GPX」。</li>
             </ul>
           </div>
