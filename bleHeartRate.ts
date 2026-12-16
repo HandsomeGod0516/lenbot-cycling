@@ -63,7 +63,19 @@ export class BleHeartRateClient {
     try {
       const bt = (navigator as any).bluetooth
       const device = await bt.requestDevice({
-        acceptAllDevices: true,
+        filters: [
+          { services: [HR_SERVICE_UUID] },
+          { namePrefix: 'HR' },
+          { namePrefix: 'H3' },
+          { namePrefix: 'H6' },
+          { namePrefix: 'H8' },
+          { namePrefix: 'Magene' },
+          { namePrefix: 'Polar' },
+          { namePrefix: 'Wahoo' },
+          { namePrefix: 'TICKR' },
+          { namePrefix: 'Garmin' },
+          { namePrefix: 'Coospo' },
+        ],
         optionalServices: [HR_SERVICE_UUID, BATTERY_SERVICE_UUID],
       })
 

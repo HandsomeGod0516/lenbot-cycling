@@ -65,9 +65,22 @@ export class BleCadenceClient {
 
     try {
       const bt = (navigator as any).bluetooth
-      // 使用 acceptAllDevices 避免 Magene S3+/S314 廣播封包未帶 0x1816 或 Bluefy 過濾器漏抓
+      // 同時篩選標準 CSC 128-bit UUID 與常見踏頻器名稱前綴，過濾掉附近大量無名 Apple UUID
       const device = await bt.requestDevice({
-        acceptAllDevices: true,
+        filters: [
+          { services: [CSC_SERVICE_UUID] },
+          { namePrefix: 'CAD' },
+          { namePrefix: 'SPD' },
+          { namePrefix: 'S3' },
+          { namePrefix: 'Magene' },
+          { namePrefix: 'MAGENE' },
+          { namePrefix: 'XOSS' },
+          { namePrefix: 'Coospo' },
+          { namePrefix: 'BK' },
+          { namePrefix: 'CYC' },
+          { namePrefix: 'IGP' },
+          { namePrefix: 'Gemini' },
+        ],
         optionalServices: [CSC_SERVICE_UUID, BATTERY_SERVICE_UUID],
       })
 
