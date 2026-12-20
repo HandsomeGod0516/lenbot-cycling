@@ -13,7 +13,7 @@ const rides = ref<RideSummary[]>([])
 const loading = ref(false)
 const mineOnly = ref(false)
 const range = ref<'all' | '30d' | '90d' | 'year'>('all')
-const metricFilter = ref<'all' | 'distance' | 'speed' | 'elevation' | 'cadence' | 'hr'>('all')
+const metricFilter = ref<'all' | 'distance' | 'speed' | 'elevation' | 'cadence' | 'hr' | 'power'>('all')
 const activeRideId = ref<number | null>(null)
 
 const PALETTE = ['#00d18a', '#38bdf8', '#f59e0b', '#f472b6', '#a78bfa', '#fb7185', '#2dd4bf']
@@ -135,7 +135,7 @@ function buildSeries(
 }
 
 interface MetricCardDef {
-  key: 'distance' | 'speed' | 'elevation' | 'cadence' | 'hr'
+  key: 'distance' | 'speed' | 'elevation' | 'cadence' | 'hr' | 'power'
   kicker: string
   title: string
   unit: string
@@ -182,6 +182,16 @@ const chartCards = computed<MetricCardDef[]>(() => {
         const v = Number(r.elevation_gain_m)
         return Number.isFinite(v) ? Math.round(v) : null
       }, '#a78bfa'),
+    },
+    {
+      key: 'power',
+      kicker: 'AVG POWER',
+      title: '平均瓦數成長',
+      unit: 'W',
+      decimals: 0,
+      accent: '#f59e0b',
+      emptyText: '連上功率計、騎乘自動估瓦或匯入含功率 GPX 後即顯示曲線',
+      series: buildSeries(r => (typeof r.avg_power === 'number' && r.avg_power > 0 ? r.avg_power : null), '#f59e0b'),
     },
     {
       key: 'hr',
@@ -267,6 +277,7 @@ onMounted(loadRides)
           <button type="button" :class="['seg-btn', { active: metricFilter === 'distance' }]" @click="metricFilter = 'distance'">距離</button>
           <button type="button" :class="['seg-btn', { active: metricFilter === 'speed' }]" @click="metricFilter = 'speed'">均速</button>
           <button type="button" :class="['seg-btn', { active: metricFilter === 'elevation' }]" @click="metricFilter = 'elevation'">爬升</button>
+          <button type="button" :class="['seg-btn', { active: metricFilter === 'power' }]" @click="metricFilter = 'power'">瓦數</button>
           <button type="button" :class="['seg-btn', { active: metricFilter === 'hr' }]" @click="metricFilter = 'hr'">心率</button>
           <button type="button" :class="['seg-btn', { active: metricFilter === 'cadence' }]" @click="metricFilter = 'cadence'">踏頻</button>
         </div>
@@ -288,6 +299,7 @@ onMounted(loadRides)
           <span>爬升 <strong>{{ activeRide.elevation_gain_m }}</strong> m</span>
           <span v-if="activeRide.avg_cadence" style="color: #38bdf8">⚡ <strong>{{ activeRide.avg_cadence }}</strong> rpm</span>
           <span v-if="activeRide.avg_hr" style="color: #fb7185">❤ <strong>{{ activeRide.avg_hr }}</strong> bpm</span>
+          <span v-if="activeRide.avg_power" style="color: #f59e0b">🔥 <strong>{{ activeRide.avg_power }}</strong> W</span>
         </div>
       </div>
       <div class="spot-actions">

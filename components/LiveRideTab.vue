@@ -3,8 +3,23 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import 'leaflet/dist/leaflet.css'
 import type { DraftRide, MapTheme, RoutePoint } from '../types'
 import { haversineMeters, fmtDuration, fmtDistanceKm, defaultRideTitle, MAP_THEMES } from '../utils'
-import { BleCadenceClient, isWebBluetoothSupported } from '../bleCadence'
+import { BleCadenceClient, isWebBluetoothSupported, type CadencePacketInfo } from '../bleCadence'
 import { BleHeartRateClient } from '../bleHeartRate'
+import { BlePowerClient } from '../blePower'
+import {
+  loadSavedDevices,
+  rememberDevice,
+  renameSavedDevice,
+  removeSavedDevice,
+  getDeviceDisplayName,
+  loadRiderMassKg,
+  saveRiderMassKg,
+  estimateCyclingWatts,
+  type BleSensorType,
+  type SavedBleDevice,
+  type BleConnectTarget,
+} from '../bleStorage'
+import SensorManagerModal, { type SensorLiveInfo } from './SensorManagerModal.vue'
 
 const props = defineProps<{ visible?: boolean }>()
 
@@ -34,16 +49,36 @@ const wakeLockActive = ref(false)
 const points = ref<RoutePoint[]>([])
 const followMe = ref(true)
 
+// 本機記憶的藍牙感測器 & 體重設定（各別手機獨立儲存於 localStorage）
+const savedDevices = ref<SavedBleDevice[]>([])
+const riderMassKg = ref<number>(78)
+const sensorModalOpen = ref(false)
+const currentGrade = ref(0)
+
+function refreshSavedDevices() {
+  savedDevices.value = loadSavedDevices()
+}
+
 // BLE 藍牙踏頻感測器（標準 CSC 0x1816，相容 Magene S3+ / S314 等）
 const bleSupported = ref(false)
 const bleConnected = ref(false)
 const bleConnecting = ref(false)
-const bleDeviceName = ref('')
+const bleDeviceId = ref('')
+const bleRawName = ref('')
 const bleBattery = ref<number | null>(null)
+const blePackets = ref(0)
+const bleLastHex = ref('')
+const bleDetectedMode = ref<CadencePacketInfo['mode']>('unknown')
 const currentCadence = ref(0)
 const maxCadence = ref(0)
 const cadenceSum = ref(0)
 const cadenceSamples = ref(0)
+
+const bleDisplayName = computed(() => {
+  // 依賴 savedDevices，讓改名後立即更新顯示
+  void savedDevices.value
+  return getDeviceDisplayName('cadence', bleDeviceId.value, bleRawName.value)
+})
 
 const bleClient = new BleCadenceClient({
   onRpm: (rpm) => {
@@ -55,12 +90,24 @@ const bleClient = new BleCadenceClient({
     }
   },
   onBattery: (pct) => { bleBattery.value = pct },
-  onStatus: ({ connected, deviceName }) => {
+  onPacket: (info) => {
+    blePackets.value = info.packets
+    bleLastHex.value = info.lastHex
+    bleDetectedMode.value = info.mode
+  },
+  onStatus: ({ connected, deviceId, deviceName }) => {
     const wasConnected = bleConnected.value
     bleConnected.value = connected
-    bleDeviceName.value = deviceName
-    if (wasConnected && !connected) {
-      emit('toast', { type: 'err', msg: '藍牙踏頻感測器已斷線' })
+    bleDeviceId.value = deviceId
+    bleRawName.value = deviceName
+    if (connected) {
+      rememberDevice('cadence', deviceId, deviceName)
+      refreshSavedDevices()
+    } else {
+      blePackets.value = 0
+      bleLastHex.value = ''
+      bleDetectedMode.value = 'unknown'
+      if (wasConnected) emit('toast', { type: 'err', msg: '藍牙踏頻感測器已斷線' })
     }
   },
   onError: (msg) => {
@@ -70,34 +117,56 @@ const bleClient = new BleCadenceClient({
 
 const avgCadence = computed(() => (cadenceSamples.value > 0 ? Math.round(cadenceSum.value / cadenceSamples.value) : 0))
 
-async function toggleBle() {
-  if (bleConnected.value) {
-    bleConnected.value = false // 避免主動斷線跳出異常斷線提示
-    bleClient.disconnect()
-    emit('toast', { type: 'ok', msg: '已中斷藍牙踏頻感測器' })
-    return
-  }
+async function connectCadence(target?: BleConnectTarget) {
   if (bleConnecting.value) return
   bleConnecting.value = true
   try {
-    const ok = await bleClient.connect()
+    const ok = await bleClient.connect(target)
     if (ok) {
-      emit('toast', { type: 'ok', msg: `⚡ 已連線踏頻器：${bleDeviceName.value}（轉動曲柄即可顯示即時 RPM）` })
+      emit('toast', { type: 'ok', msg: `⚡ 已連線踏頻：${bleDisplayName.value}（請持續轉動曲柄 ≥30 RPM）` })
     }
   } finally {
     bleConnecting.value = false
   }
 }
 
-// BLE 藍牙心率廣播（標準 Heart Rate 0x180D，相容手錶心率廣播 / 心率帶）
+function disconnectCadence() {
+  bleConnected.value = false
+  bleClient.disconnect()
+  emit('toast', { type: 'ok', msg: '已中斷藍牙踏頻感測器' })
+}
+
+async function onQuickCadenceClick() {
+  if (bleConnected.value) {
+    sensorModalOpen.value = true
+    return
+  }
+  // 若這支手機已記住過踏頻器，打開管理視窗讓使用者 1 鍵重連自己那顆或掃描新裝置
+  const remembered = savedDevices.value.filter(d => d.type === 'cadence')
+  if (remembered.length > 0) {
+    sensorModalOpen.value = true
+    return
+  }
+  await connectCadence()
+}
+
+// BLE 藍牙心率廣播（標準 Heart Rate 0x180D）
 const hrConnected = ref(false)
 const hrConnecting = ref(false)
-const hrDeviceName = ref('')
+const hrDeviceId = ref('')
+const hrRawName = ref('')
 const hrBattery = ref<number | null>(null)
+const hrPackets = ref(0)
+const hrLastHex = ref('')
 const currentHr = ref(0)
 const maxHr = ref(0)
 const hrSum = ref(0)
 const hrSamples = ref(0)
+
+const hrDisplayName = computed(() => {
+  void savedDevices.value
+  return getDeviceDisplayName('hr', hrDeviceId.value, hrRawName.value)
+})
 
 const hrClient = new BleHeartRateClient({
   onBpm: (bpm) => {
@@ -109,12 +178,22 @@ const hrClient = new BleHeartRateClient({
     }
   },
   onBattery: (pct) => { hrBattery.value = pct },
-  onStatus: ({ connected, deviceName }) => {
+  onPacket: (info) => {
+    hrPackets.value = info.packets
+    hrLastHex.value = info.lastHex
+  },
+  onStatus: ({ connected, deviceId, deviceName }) => {
     const wasConnected = hrConnected.value
     hrConnected.value = connected
-    hrDeviceName.value = deviceName
-    if (wasConnected && !connected) {
-      emit('toast', { type: 'err', msg: '心率廣播裝置已斷線' })
+    hrDeviceId.value = deviceId
+    hrRawName.value = deviceName
+    if (connected) {
+      rememberDevice('hr', deviceId, deviceName)
+      refreshSavedDevices()
+    } else {
+      hrPackets.value = 0
+      hrLastHex.value = ''
+      if (wasConnected) emit('toast', { type: 'err', msg: '心率感測器已斷線' })
     }
   },
   onError: (msg) => {
@@ -124,24 +203,175 @@ const hrClient = new BleHeartRateClient({
 
 const avgHr = computed(() => (hrSamples.value > 0 ? Math.round(hrSum.value / hrSamples.value) : 0))
 
-async function toggleHr() {
-  if (hrConnected.value) {
-    hrConnected.value = false
-    hrClient.disconnect()
-    emit('toast', { type: 'ok', msg: '已中斷心率監測' })
-    return
-  }
+async function connectHr(target?: BleConnectTarget) {
   if (hrConnecting.value) return
   hrConnecting.value = true
   try {
-    const ok = await hrClient.connect()
-    if (ok) {
-      emit('toast', { type: 'ok', msg: `❤ 已連線心率：${hrDeviceName.value}` })
-    }
+    const ok = await hrClient.connect(target)
+    if (ok) emit('toast', { type: 'ok', msg: `❤ 已連線心率：${hrDisplayName.value}` })
   } finally {
     hrConnecting.value = false
   }
 }
+
+function disconnectHr() {
+  hrConnected.value = false
+  hrClient.disconnect()
+  emit('toast', { type: 'ok', msg: '已中斷心率監測' })
+}
+
+// BLE 藍牙功率計（標準 Cycling Power 0x1818）+ 未連線時物理估算瓦數
+const powerConnected = ref(false)
+const powerConnecting = ref(false)
+const powerDeviceId = ref('')
+const powerRawName = ref('')
+const powerBattery = ref<number | null>(null)
+const powerPackets = ref(0)
+const powerLastHex = ref('')
+const currentBlePower = ref(0)
+const maxPower = ref(0)
+const powerSum = ref(0)
+const powerSamples = ref(0)
+
+const powerDisplayName = computed(() => {
+  void savedDevices.value
+  return getDeviceDisplayName('power', powerDeviceId.value, powerRawName.value)
+})
+
+const powerClient = new BlePowerClient({
+  onWatts: (w) => {
+    currentBlePower.value = w
+    if (status.value === 'recording' && w > 0) {
+      powerSum.value += w
+      powerSamples.value += 1
+      if (w > maxPower.value) maxPower.value = w
+    }
+  },
+  onCadenceFromPower: (rpm) => {
+    if (!bleConnected.value) {
+      currentCadence.value = rpm
+      if (status.value === 'recording' && rpm > 0) {
+        cadenceSum.value += rpm
+        cadenceSamples.value += 1
+        if (rpm > maxCadence.value) maxCadence.value = rpm
+      }
+    }
+  },
+  onBattery: (pct) => { powerBattery.value = pct },
+  onPacket: (info) => {
+    powerPackets.value = info.packets
+    powerLastHex.value = info.lastHex
+  },
+  onStatus: ({ connected, deviceId, deviceName }) => {
+    const wasConnected = powerConnected.value
+    powerConnected.value = connected
+    powerDeviceId.value = deviceId
+    powerRawName.value = deviceName
+    if (connected) {
+      rememberDevice('power', deviceId, deviceName)
+      refreshSavedDevices()
+    } else {
+      powerPackets.value = 0
+      powerLastHex.value = ''
+      if (wasConnected) emit('toast', { type: 'err', msg: '功率計已斷線' })
+    }
+  },
+  onError: (msg) => {
+    emit('toast', { type: 'err', msg })
+  },
+})
+
+const estimatedPower = computed(() => (
+  status.value === 'recording'
+    ? estimateCyclingWatts(currentSpeedKmh.value, currentGrade.value, riderMassKg.value)
+    : 0
+))
+const effectivePower = computed(() => (powerConnected.value ? currentBlePower.value : estimatedPower.value))
+const avgPower = computed(() => (powerSamples.value > 0 ? Math.round(powerSum.value / powerSamples.value) : 0))
+
+async function connectPower(target?: BleConnectTarget) {
+  if (powerConnecting.value) return
+  powerConnecting.value = true
+  try {
+    const ok = await powerClient.connect(target)
+    if (ok) emit('toast', { type: 'ok', msg: `🔥 已連線功率計：${powerDisplayName.value}` })
+  } finally {
+    powerConnecting.value = false
+  }
+}
+
+function disconnectPower() {
+  powerConnected.value = false
+  powerClient.disconnect()
+  emit('toast', { type: 'ok', msg: '已中斷功率計連線' })
+}
+
+// 統一由 SensorManagerModal 呼叫的處理函式
+function handleSensorConnect(p: { type: BleSensorType; target?: { id: string; rawName: string } }) {
+  if (p.type === 'cadence') connectCadence(p.target)
+  else if (p.type === 'hr') connectHr(p.target)
+  else connectPower(p.target)
+}
+function handleSensorDisconnect(type: BleSensorType) {
+  if (type === 'cadence') disconnectCadence()
+  else if (type === 'hr') disconnectHr()
+  else disconnectPower()
+}
+function handleSensorRename(p: { type: BleSensorType; id: string; alias: string }) {
+  savedDevices.value = renameSavedDevice(p.type, p.id, p.alias)
+  emit('toast', { type: 'ok', msg: `✓ 已更新感測器名稱為「${p.alias.trim() || '預設名稱'}」` })
+}
+function handleSensorRemove(p: { type: BleSensorType; id: string }) {
+  savedDevices.value = removeSavedDevice(p.type, p.id)
+}
+function handleUpdateMass(kg: number) {
+  riderMassKg.value = kg
+  saveRiderMassKg(kg)
+}
+
+const cadenceLiveInfo = computed<SensorLiveInfo>(() => ({
+  connected: bleConnected.value,
+  connecting: bleConnecting.value,
+  deviceId: bleDeviceId.value,
+  rawName: bleRawName.value,
+  displayName: bleDisplayName.value,
+  battery: bleBattery.value,
+  valueText: `${currentCadence.value} rpm`,
+  packets: blePackets.value,
+  lastHex: bleLastHex.value,
+  warn: bleDetectedMode.value === 'speed' || (bleConnected.value && blePackets.value === 0),
+  extraNote:
+    bleDetectedMode.value === 'speed'
+      ? '⚠ 感測器目前為速度模式（綠燈），請改為紅燈＝踏頻模式'
+      : bleDetectedMode.value === 'cadence' || bleDetectedMode.value === 'both'
+        ? '踏頻模式正常（需持續轉曲柄 ≥30 RPM 才會有數值）'
+        : '請持續旋轉曲柄 ≥30 RPM 並確認為紅燈踏頻模式',
+}))
+const hrLiveInfo = computed<SensorLiveInfo>(() => ({
+  connected: hrConnected.value,
+  connecting: hrConnecting.value,
+  deviceId: hrDeviceId.value,
+  rawName: hrRawName.value,
+  displayName: hrDisplayName.value,
+  battery: hrBattery.value,
+  valueText: `${currentHr.value || '--'} bpm`,
+  packets: hrPackets.value,
+  lastHex: hrLastHex.value,
+}))
+const powerLiveInfo = computed<SensorLiveInfo>(() => ({
+  connected: powerConnected.value,
+  connecting: powerConnecting.value,
+  deviceId: powerDeviceId.value,
+  rawName: powerRawName.value,
+  displayName: powerDisplayName.value,
+  battery: powerBattery.value,
+  valueText: `${currentBlePower.value} W`,
+  packets: powerPackets.value,
+  lastHex: powerLastHex.value,
+}))
+const connectedSensorCount = computed(() =>
+  (bleConnected.value ? 1 : 0) + (hrConnected.value ? 1 : 0) + (powerConnected.value ? 1 : 0),
+)
 
 // 地圖與儀表板高度獨立拖拉調整（自動記憶偏好）
 const customMapHeight = ref<number | null>(null)
@@ -260,13 +490,13 @@ function startResizeHud(e: PointerEvent) {
 }
 
 // 儲存彈窗 + 說明彈窗 + 單項數據放大模式
-type MetricKey = 'time' | 'speed' | 'distance' | 'hr' | 'cadence' | 'avgSpeed' | 'maxSpeed' | 'elevation'
+type MetricKey = 'time' | 'speed' | 'distance' | 'hr' | 'cadence' | 'power' | 'avgSpeed' | 'maxSpeed' | 'elevation'
 interface HudMetricItem {
   key: MetricKey
   label: string
   value: string
   unit: string
-  tone: 'default' | 'emerald' | 'hr' | 'hr-idle' | 'cad' | 'cad-idle'
+  tone: 'default' | 'emerald' | 'hr' | 'hr-idle' | 'cad' | 'cad-idle' | 'pwr' | 'pwr-idle'
 }
 
 const saveOpen = ref(false)
@@ -297,6 +527,15 @@ const hudMetrics = computed<HudMetricItem[]>(() => [
     value: bleConnected.value || currentCadence.value > 0 ? String(currentCadence.value) : '--',
     unit: 'rpm',
     tone: bleConnected.value || currentCadence.value > 0 ? 'cad' : 'cad-idle',
+  },
+  {
+    key: 'power',
+    label: powerConnected.value ? '🔥 瓦數' : '🔥 瓦數(估)',
+    value: powerConnected.value
+      ? String(currentBlePower.value)
+      : (estimatedPower.value > 0 ? `~${estimatedPower.value}` : '--'),
+    unit: 'W',
+    tone: powerConnected.value || estimatedPower.value > 0 ? 'pwr' : 'pwr-idle',
   },
   { key: 'avgSpeed', label: '均速', value: avgSpeedKmh.value.toFixed(1), unit: 'km/h', tone: 'default' },
   { key: 'maxSpeed', label: '極速', value: maxSpeedKmh.value.toFixed(1), unit: 'km/h', tone: 'default' },
@@ -394,6 +633,9 @@ function restorePendingDraft() {
   let hSum = 0
   let hCnt = 0
   let hMax = 0
+  let pSum = 0
+  let pCnt = 0
+  let pMax = 0
   for (const pt of d.points) {
     const c = pt[4]
     if (typeof c === 'number' && c > 0) {
@@ -407,6 +649,12 @@ function restorePendingDraft() {
       hCnt += 1
       if (h > hMax) hMax = h
     }
+    const p = pt[6]
+    if (typeof p === 'number' && p > 0) {
+      pSum += p
+      pCnt += 1
+      if (p > pMax) pMax = p
+    }
   }
   cadenceSum.value = cSum
   cadenceSamples.value = cCnt
@@ -414,6 +662,9 @@ function restorePendingDraft() {
   hrSum.value = hSum
   hrSamples.value = hCnt
   maxHr.value = hMax
+  powerSum.value = pSum
+  powerSamples.value = pCnt
+  maxPower.value = pMax
   status.value = 'paused'
   pendingDraft.value = null
   redrawRoute(true)
@@ -583,7 +834,8 @@ function onGpsPosition(pos: GeolocationPosition) {
   const last = points.value[points.value.length - 1]
 
   if (!last) {
-    points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now, cad, hr])
+    const pwr0 = powerConnected.value ? currentBlePower.value : null
+    points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now, cad, hr, pwr0])
     if (ele !== null) lastEleRef.value = ele
     redrawRoute(false)
     persistDraft()
@@ -611,6 +863,11 @@ function onGpsPosition(pos: GeolocationPosition) {
   }
 
   if (ele !== null) {
+    if (last[2] !== null && segM >= 12) {
+      const rawGrade = (ele - last[2]) / segM
+      const clampedGrade = Math.max(-0.12, Math.min(0.2, rawGrade))
+      currentGrade.value = currentGrade.value * 0.7 + clampedGrade * 0.3
+    }
     if (lastEleRef.value === null) {
       lastEleRef.value = ele
     } else {
@@ -624,7 +881,15 @@ function onGpsPosition(pos: GeolocationPosition) {
     }
   }
 
-  points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now, cad, hr])
+  const estW = estimateCyclingWatts(currentSpeedKmh.value, currentGrade.value, riderMassKg.value)
+  const pwr = powerConnected.value ? currentBlePower.value : (estW > 0 ? estW : null)
+  if (!powerConnected.value && estW > 0) {
+    powerSum.value += estW
+    powerSamples.value += 1
+    if (estW > maxPower.value) maxPower.value = estW
+  }
+
+  points.value.push([Math.round(lat * 1e6) / 1e6, Math.round(lng * 1e6) / 1e6, ele, now, cad, hr, pwr])
   if (routeLine) routeLine.addLatLng([lat, lng])
   persistDraft()
 }
@@ -666,6 +931,10 @@ function startRide() {
     maxHr.value = 0
     hrSum.value = 0
     hrSamples.value = 0
+    maxPower.value = 0
+    powerSum.value = 0
+    powerSamples.value = 0
+    currentGrade.value = 0
     points.value = []
     redrawRoute(false)
     clearDraft()
@@ -758,6 +1027,10 @@ function resetRide(silent = false) {
   maxHr.value = 0
   hrSum.value = 0
   hrSamples.value = 0
+  maxPower.value = 0
+  powerSum.value = 0
+  powerSamples.value = 0
+  currentGrade.value = 0
   points.value = []
   redrawRoute(false)
   clearDraft()
@@ -765,6 +1038,8 @@ function resetRide(silent = false) {
 
 onMounted(() => {
   bleSupported.value = isWebBluetoothSupported()
+  refreshSavedDevices()
+  riderMassKg.value = loadRiderMassKg()
   loadSavedLayout()
   loadSavedDraft()
   initMap()
@@ -780,6 +1055,8 @@ onUnmounted(() => {
   bleClient.disconnect()
   hrConnected.value = false
   hrClient.disconnect()
+  powerConnected.value = false
+  powerClient.disconnect()
   document.removeEventListener('visibilitychange', onVisibilityChange)
   if (map) { map.remove(); map = null }
 })
@@ -857,36 +1134,32 @@ onUnmounted(() => {
               <span v-if="wakeLockActive" class="wake-badge" title="螢幕已防休眠">☀</span>
               <button
                 type="button"
-                :class="['ble-btn hr-btn', { connected: hrConnected, unsupported: !bleSupported && !hrConnected }]"
-                :disabled="hrConnecting"
-                :title="hrConnected ? '點擊中斷心率感測器' : '連線手錶心率廣播或心率帶（標準 BLE 0x180D）'"
-                @click="toggleHr"
-              >
-                <span class="ble-dot" />
-                <template v-if="hrConnecting">連線中…</template>
-                <template v-else-if="hrConnected">
-                  {{ hrDeviceName }}<template v-if="hrBattery !== null"> · {{ hrBattery }}%</template>
-                </template>
-                <template v-else>❤ 心率</template>
-              </button>
-              <button
-                type="button"
                 :class="['ble-btn', { connected: bleConnected, unsupported: !bleSupported && !bleConnected }]"
                 :disabled="bleConnecting"
-                :title="bleConnected ? '點擊中斷踏頻感測器' : '連線藍牙踏頻感測器（Magene S3+ / S314 等標準 BLE CSC）'"
-                @click="toggleBle"
+                :title="bleConnected ? '點擊查看踏頻狀態或改名' : '連線藍牙踏頻感測器'"
+                @click="onQuickCadenceClick"
               >
                 <span class="ble-dot" />
                 <template v-if="bleConnecting">連線中…</template>
                 <template v-else-if="bleConnected">
-                  {{ bleDeviceName }}<template v-if="bleBattery !== null"> · {{ bleBattery }}%</template>
+                  {{ bleDisplayName }}<template v-if="bleBattery !== null"> · {{ bleBattery }}%</template>
                 </template>
                 <template v-else>⚡ 踏頻</template>
+              </button>
+              <button
+                type="button"
+                :class="['ble-btn mgr-btn', { connected: connectedSensorCount > 0 }]"
+                title="管理踏頻、心率、功率計（記憶裝置／自訂車友名稱／封包診斷）"
+                @click="sensorModalOpen = true"
+              >
+                <span v-if="hrConnected" class="mini-dot hr" />
+                <span v-if="powerConnected" class="mini-dot pwr" />
+                ⚙ 感測器<template v-if="connectedSensorCount > 0"> ({{ connectedSensorCount }})</template>
               </button>
             </div>
           </div>
 
-          <!-- 單項數據放大模式：點擊任一格放大成超大看板，再點一下還原 -->
+          <!-- 單項數據放大模式：點擊任一格放大成超大看板，其餘 8 項以 4+4 排列 -->
           <template v-if="activeFocusItem">
             <button
               type="button"
@@ -915,7 +1188,7 @@ onUnmounted(() => {
                 <span class="m-val">{{ m.value }}<small v-if="m.unit">{{ m.unit }}</small></span>
               </button>
             </div>
-            <div class="hud-mini-3">
+            <div class="hud-mini-4">
               <button
                 v-for="m in otherMetricsBottom"
                 :key="m.key"
@@ -929,7 +1202,7 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <!-- 標準 3 + 2 + 3 配置（點擊任一格皆可放大） -->
+          <!-- 標準 3 + 3 + 3 配置（點擊任一格皆可放大） -->
           <template v-else>
             <div class="hud-primary">
               <button type="button" class="metric big" @click="toggleFocusMetric('time')">
@@ -962,6 +1235,16 @@ onUnmounted(() => {
               >
                 <span class="m-lbl">⚡ 踏頻</span>
                 <span class="m-val">{{ bleConnected || currentCadence > 0 ? currentCadence : '--' }}<small>rpm</small></span>
+              </button>
+              <button
+                type="button"
+                :class="['metric sensor', powerConnected || estimatedPower > 0 ? 'pwr-active' : 'pwr-idle']"
+                @click="toggleFocusMetric('power')"
+              >
+                <span class="m-lbl">{{ powerConnected ? '🔥 瓦數' : '🔥 瓦數(估)' }}</span>
+                <span class="m-val">
+                  {{ powerConnected ? currentBlePower : (estimatedPower > 0 ? `~${estimatedPower}` : '--') }}<small>W</small>
+                </span>
               </button>
             </div>
 
@@ -1028,7 +1311,8 @@ onUnmounted(() => {
             <ul class="tip-list">
               <li><strong>單項放大顯示</strong>：直接點擊任一數據方塊（如即時速度、踏頻、心率），可放大成超大看板；再點一次即可還原。</li>
               <li><strong>自由調整大小</strong>：地圖底部與資訊欄底部都各有拖拉條，可分別上下拖拉調整高度與字體大小（雙擊即可重設預設）。</li>
-              <li><strong>藍牙踏頻 / 心率</strong>：點「⚡ 踏頻」連 Magene S3+ / S314（<strong>紅燈＝踏頻模式</strong>，綠燈為速度模式）；點「❤ 心率」連標準 BLE 心率帶或獨立廣播裝置（iPhone 請用 Bluefy；Android 用 Chrome）。</li>
+              <li><strong>藍牙感測器與記憶改名</strong>：點右上角「⚙ 感測器」可連接踏頻（紅燈模式）、心率、功率計；連過的裝置會自動記在這支手機並可改名為車友名字，下次點「重連」只鎖定自己那顆不怕互搶。</li>
+              <li><strong>即時瓦數（功率）</strong>：有連藍牙功率計時顯示精準瓦數；未連線時騎乘中會自動依速度、坡度與總重（可在 ⚙ 感測器調整）物理估算 <code>~W</code>。</li>
               <li><strong>防休眠與省電</strong>：錄製中已自動啟用螢幕常亮；若習慣放口袋鎖屏，建議用碼錶／App 錄完後切到「⬆ 匯入 GPX」。</li>
             </ul>
           </div>
@@ -1059,6 +1343,7 @@ onUnmounted(() => {
               <span>爬升 <strong>{{ Math.round(elevationGainM) }}</strong> m</span>
               <span v-if="avgCadence > 0">均踏頻 <strong>{{ avgCadence }}</strong> rpm</span>
               <span v-if="avgHr > 0">均心率 <strong>{{ avgHr }}</strong> bpm</span>
+              <span v-if="avgPower > 0">均瓦數 <strong>{{ avgPower }}</strong> W</span>
             </div>
 
             <label class="field">
@@ -1081,6 +1366,22 @@ onUnmounted(() => {
         </form>
       </div>
     </Teleport>
+    <!-- 藍牙感測器管理彈窗（記憶裝置、改名、診斷、體重設定） -->
+    <SensorManagerModal
+      :open="sensorModalOpen"
+      :ble-supported="bleSupported"
+      :saved-devices="savedDevices"
+      :cadence="cadenceLiveInfo"
+      :hr="hrLiveInfo"
+      :power="powerLiveInfo"
+      :rider-mass-kg="riderMassKg"
+      @close="sensorModalOpen = false"
+      @connect="handleSensorConnect"
+      @disconnect="handleSensorDisconnect"
+      @rename="handleSensorRename"
+      @remove="handleSensorRemove"
+      @update-mass="handleUpdateMass"
+    />
   </section>
 </template>
 
@@ -1338,6 +1639,21 @@ onUnmounted(() => {
   35% { transform: scale(1.35); opacity: .9; }
 }
 
+.ble-btn.mgr-btn {
+  background: rgba(255,255,255,.06);
+  border-color: rgba(255,255,255,.20);
+  color: rgba(255,255,255,.82);
+}
+.ble-btn.mgr-btn:hover { background: rgba(255,255,255,.14); color: #fff; }
+.ble-btn.mgr-btn.connected {
+  background: rgba(0, 209, 138, .14);
+  border-color: rgba(0, 209, 138, .45);
+  color: #6ee7b7;
+}
+.mini-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; }
+.mini-dot.hr { background: #fb7185; box-shadow: 0 0 5px #fb7185; }
+.mini-dot.pwr { background: #f59e0b; box-shadow: 0 0 5px #f59e0b; }
+
 .metric.cadence {
   border-color: rgba(56, 189, 248, .42);
   background: rgba(56, 189, 248, .08);
@@ -1356,6 +1672,15 @@ onUnmounted(() => {
 .metric.hr-idle .m-lbl { color: rgba(253, 164, 175, .72); }
 .metric.hr-idle .m-val { color: rgba(255, 255, 255, .45); }
 
+.metric.pwr-active {
+  border-color: rgba(245, 158, 11, .45);
+  background: rgba(245, 158, 11, .08);
+}
+.metric.pwr-active .m-lbl { color: #fcd34d; }
+.metric.pwr-active .m-val { color: #f59e0b; }
+.metric.pwr-idle .m-lbl { color: rgba(252, 211, 77, .72); }
+.metric.pwr-idle .m-val { color: rgba(255, 255, 255, .45); }
+
 .hud-primary {
   display: grid;
   grid-template-columns: 1.2fr 1fr 1fr;
@@ -1363,12 +1688,12 @@ onUnmounted(() => {
 }
 .hud-sensors {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 7px;
 }
 .hud-sub {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 7px;
 }
 .metric {
@@ -1389,13 +1714,12 @@ onUnmounted(() => {
 .metric.tone-emerald { border-color: rgba(0, 209, 138, .28); }
 .metric.tone-emerald .m-val { color: #34d399; }
 .metric.sensor {
-  flex-direction: row;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: calc(10px * var(--hud-k)) 12px;
+  align-items: center;
+  text-align: center;
+  padding: calc(10px * var(--hud-k)) 6px;
 }
-.metric.sensor .m-lbl { font-size: min(calc(11px * var(--hud-k)), 15px); }
-.metric.sensor .m-val { font-size: min(calc(23px * var(--hud-k)), 38px); }
+.metric.sensor .m-lbl { font-size: min(calc(10.5px * var(--hud-k)), 14px); }
+.metric.sensor .m-val { font-size: min(calc(20px * var(--hud-k)), 28px); }
 .m-lbl { font-size: min(calc(10.5px * var(--hud-k)), 14px); color: rgba(255,255,255,.60); letter-spacing: .06em; }
 .m-val {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
@@ -1490,9 +1814,12 @@ onUnmounted(() => {
 .hero-metric.tone-cad .hero-lbl { color: #7dd3fc; }
 .hero-metric.tone-cad .hero-val { color: #38bdf8; }
 .hero-metric.tone-cad-idle .hero-lbl { color: rgba(125, 211, 252, .75); }
+.hero-metric.tone-pwr { border-color: rgba(245, 158, 11, .55); background: rgba(245, 158, 11, .08); }
+.hero-metric.tone-pwr .hero-lbl { color: #fcd34d; }
+.hero-metric.tone-pwr .hero-val { color: #f59e0b; }
+.hero-metric.tone-pwr-idle .hero-lbl { color: rgba(252, 211, 77, .75); }
 
 .hud-mini-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.hud-mini-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .metric.mini { padding: calc(7px * var(--hud-k)) 4px; align-items: center; text-align: center; gap: 2px; overflow: hidden; }
 .metric.mini .m-lbl { font-size: min(calc(9.5px * var(--hud-k)), 12.5px); }
 .metric.mini .m-val { font-size: min(calc(14px * var(--hud-k)), 3.7vw, 18px); }
@@ -1500,7 +1827,8 @@ onUnmounted(() => {
 .metric.mini .m-val small { font-size: 8.5px; }
 .metric.mini.tone-hr .m-val { color: #fb7185; }
 .metric.mini.tone-cad .m-val { color: #38bdf8; }
-.metric.mini.tone-hr-idle .m-val, .metric.mini.tone-cad-idle .m-val { color: rgba(255,255,255,.45); }
+.metric.mini.tone-pwr .m-val { color: #f59e0b; }
+.metric.mini.tone-hr-idle .m-val, .metric.mini.tone-cad-idle .m-val, .metric.mini.tone-pwr-idle .m-val { color: rgba(255,255,255,.45); }
 
 .controls { display: flex; gap: 8px; flex-wrap: wrap; }
 .ctrl-btn {
@@ -1528,10 +1856,10 @@ onUnmounted(() => {
   .metric.big .m-lbl { font-size: min(calc(10.5px * var(--hud-k)), 14px); }
   .metric.big .m-val { font-size: min(calc(18px * var(--hud-k)), 4.8vw, 22px); }
   .metric.big .m-val small { font-size: min(calc(9.5px * var(--hud-k)), 12px); }
-  .hud-sensors { gap: 6px; }
-  .metric.sensor { padding: calc(10px * var(--hud-k)) 12px; overflow: hidden; }
-  .metric.sensor .m-lbl { font-size: min(calc(11.5px * var(--hud-k)), 15px); }
-  .metric.sensor .m-val { font-size: min(calc(24px * var(--hud-k)), 8.5vw, 36px); }
+  .hud-sensors { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .metric.sensor { padding: calc(9px * var(--hud-k)) 4px; gap: calc(3px * var(--hud-k)); overflow: hidden; }
+  .metric.sensor .m-lbl { font-size: min(calc(10px * var(--hud-k)), 13.5px); }
+  .metric.sensor .m-val { font-size: min(calc(19px * var(--hud-k)), 5.4vw, 26px); }
   .hud-sub { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .hud-sub .metric { padding: calc(9px * var(--hud-k)) 4px; align-items: center; text-align: center; gap: calc(3px * var(--hud-k)); overflow: hidden; }
   .hud-sub .m-lbl { font-size: min(calc(10.5px * var(--hud-k)), 14px); }

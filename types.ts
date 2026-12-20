@@ -1,4 +1,12 @@
-export type RoutePoint = [number, number, number | null, number | null, (number | null)?, (number | null)?]
+export type RoutePoint = [
+  number,
+  number,
+  number | null,
+  number | null,
+  (number | null)?,
+  (number | null)?,
+  (number | null)?,
+]
 
 export type MapTheme = 'dark' | 'street' | 'topo' | 'satellite'
 
@@ -19,6 +27,8 @@ export interface RideSummary {
   max_cadence: number | null
   avg_hr: number | null
   max_hr: number | null
+  avg_power: number | null
+  max_power: number | null
   point_count: number
   start_lat: number | null
   start_lng: number | null

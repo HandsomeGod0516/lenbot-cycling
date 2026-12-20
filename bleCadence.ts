@@ -9,8 +9,8 @@
  *   - Optional Service 0x180F (battery_service)
  *     - Characteristic 0x2A19 (battery_level): uint8 (0..100%)
  */
+import { toDataView, dataViewToHex, tryGetAuthorizedDevice, type BleConnectTarget } from './bleStorage'
 
-// 使用完整 128-bit 小寫 UUID 字串以相容 iOS Bluefy 與各版 Chrome
 const CSC_SERVICE_UUID = '00001816-0000-1000-8000-00805f9b34fb'
 const CSC_MEASUREMENT_UUID = '00002a5b-0000-1000-8000-00805f9b34fb'
 const BATTERY_SERVICE_UUID = '0000180f-0000-1000-8000-00805f9b34fb'
@@ -32,10 +32,17 @@ async function getCharCompat(service: any, uuids: Array<string | number>) {
   throw lastErr || new Error('找不到藍牙踏頻特徵值 (0x2A5B)')
 }
 
+export interface CadencePacketInfo {
+  packets: number
+  lastHex: string
+  mode: 'cadence' | 'speed' | 'both' | 'unknown'
+}
+
 export interface BleCadenceCallbacks {
   onRpm: (rpm: number) => void
   onBattery?: (pct: number | null) => void
-  onStatus: (state: { connected: boolean; deviceName: string }) => void
+  onPacket?: (info: CadencePacketInfo) => void
+  onStatus: (state: { connected: boolean; deviceId: string; deviceName: string }) => void
   onError?: (msg: string) => void
 }
 
@@ -49,6 +56,7 @@ export class BleCadenceClient {
   private prevRevs: number | null = null
   private prevTime: number | null = null
   private lastMovingMs = 0
+  private packetCount = 0
   private wrongModeWarned = false
   private idleTimer: ReturnType<typeof setInterval> | null = null
   private cb: BleCadenceCallbacks
@@ -57,7 +65,7 @@ export class BleCadenceClient {
     this.cb = cb
   }
 
-  async connect(): Promise<boolean> {
+  async connect(target?: BleConnectTarget): Promise<boolean> {
     if (!isWebBluetoothSupported()) {
       this.cb.onError?.('此瀏覽器不支援網頁藍牙。iPhone 請使用免費的 Bluefy 瀏覽器開啟本站；Android 請用 Chrome。')
       return false
@@ -65,24 +73,30 @@ export class BleCadenceClient {
 
     try {
       const bt = (navigator as any).bluetooth
-      // 同時篩選標準 CSC 128-bit UUID 與常見踏頻器名稱前綴，過濾掉附近大量無名 Apple UUID
-      const device = await bt.requestDevice({
-        filters: [
-          { services: [CSC_SERVICE_UUID] },
-          { namePrefix: 'CAD' },
-          { namePrefix: 'SPD' },
-          { namePrefix: 'S3' },
-          { namePrefix: 'Magene' },
-          { namePrefix: 'MAGENE' },
-          { namePrefix: 'XOSS' },
-          { namePrefix: 'Coospo' },
-          { namePrefix: 'BK' },
-          { namePrefix: 'CYC' },
-          { namePrefix: 'IGP' },
-          { namePrefix: 'Gemini' },
-        ],
-        optionalServices: [CSC_SERVICE_UUID, BATTERY_SERVICE_UUID],
-      })
+      let device = await tryGetAuthorizedDevice(target?.id)
+
+      if (!device) {
+        const filters = target?.rawName
+          ? [{ name: target.rawName }]
+          : [
+              { services: [CSC_SERVICE_UUID] },
+              { namePrefix: 'CAD' },
+              { namePrefix: 'SPD' },
+              { namePrefix: 'S3' },
+              { namePrefix: 'Magene' },
+              { namePrefix: 'MAGENE' },
+              { namePrefix: 'XOSS' },
+              { namePrefix: 'Coospo' },
+              { namePrefix: 'BK' },
+              { namePrefix: 'CYC' },
+              { namePrefix: 'IGP' },
+              { namePrefix: 'Gemini' },
+            ]
+        device = await bt.requestDevice({
+          filters,
+          optionalServices: [CSC_SERVICE_UUID, BATTERY_SERVICE_UUID],
+        })
+      }
 
       this.device = device
       device.addEventListener('gattserverdisconnected', this.handleDisconnected)
@@ -94,6 +108,7 @@ export class BleCadenceClient {
 
       this.prevRevs = null
       this.prevTime = null
+      this.packetCount = 0
       this.wrongModeWarned = false
       this.lastMovingMs = Date.now()
 
@@ -104,23 +119,25 @@ export class BleCadenceClient {
       try {
         const batSvc = await getServiceCompat(server, [BATTERY_SERVICE_UUID, 'battery_service', 0x180f])
         const batChar = await getCharCompat(batSvc, [BATTERY_LEVEL_UUID, 'battery_level', 0x2a19])
-        const batVal: DataView = await batChar.readValue()
-        if (batVal.byteLength >= 1) {
+        const batVal = toDataView(await batChar.readValue())
+        if (batVal && batVal.byteLength >= 1) {
           this.cb.onBattery?.(batVal.getUint8(0))
         }
       } catch {
         this.cb.onBattery?.(null)
       }
 
-      // 超過 3.2 秒沒踩踏時自動歸零，避免停腳還卡在最後一個 RPM
       this.startIdleWatch()
-      this.cb.onStatus({ connected: true, deviceName: device.name || 'BLE 踏頻器' })
+      this.cb.onStatus({
+        connected: true,
+        deviceId: device.id || '',
+        deviceName: device.name || 'BLE 踏頻器',
+      })
       return true
     } catch (e: any) {
-      // 使用者主動取消選取視窗不算錯誤
       if (e?.name === 'NotFoundError') return false
       const detail = e?.message || String(e || '')
-      this.cb.onError?.(`藍牙踏頻連線失敗：${detail || '請先關閉邁金 App、搖晃/轉動感測器喚醒後再試'}`)
+      this.cb.onError?.(`藍牙踏頻連線失敗：${detail || '請先關閉邁金 App、轉動曲柄喚醒感測器後再試'}`)
       return false
     }
   }
@@ -141,18 +158,20 @@ export class BleCadenceClient {
     }
     this.prevRevs = null
     this.prevTime = null
+    this.packetCount = 0
     this.cb.onRpm(0)
     this.cb.onBattery?.(null)
-    this.cb.onStatus({ connected: false, deviceName: '' })
+    this.cb.onStatus({ connected: false, deviceId: '', deviceName: '' })
   }
 
   private handleDisconnected = () => {
     this.stopIdleWatch()
     this.prevRevs = null
     this.prevTime = null
+    this.packetCount = 0
     this.cb.onRpm(0)
     this.cb.onBattery?.(null)
-    this.cb.onStatus({ connected: false, deviceName: '' })
+    this.cb.onStatus({ connected: false, deviceId: '', deviceName: '' })
   }
 
   private startIdleWatch() {
@@ -172,14 +191,22 @@ export class BleCadenceClient {
   }
 
   private handleMeasurement = (event: any) => {
-    const dv: DataView | undefined = event?.target?.value
+    const dv = toDataView(event?.target?.value ?? this.char?.value)
     if (!dv || dv.byteLength < 1) return
 
     const flags = dv.getUint8(0)
     const hasWheel = (flags & 0x01) !== 0
     const hasCrank = (flags & 0x02) !== 0
+    const mode = hasWheel && hasCrank ? 'both' : hasCrank ? 'cadence' : hasWheel ? 'speed' : 'unknown'
+
+    this.packetCount += 1
+    this.cb.onPacket?.({
+      packets: this.packetCount,
+      lastHex: dataViewToHex(dv),
+      mode,
+    })
+
     if (!hasCrank) {
-      // 使用者可能把 Magene S3+/S314 留在「速度模式 (綠燈)」而非「踏頻模式 (紅燈)」
       if (!this.wrongModeWarned) {
         this.wrongModeWarned = true
         this.cb.onError?.('此感測器目前為「速度模式（綠燈）」，請切換為「紅燈＝踏頻模式」（重裝電池或在邁金 App 切換）')

@@ -66,7 +66,7 @@ export const MAP_THEMES: Record<MapTheme, { label: string; url: string; attribut
   },
 }
 
-/** 將單筆騎乘紀錄匯出成標準 GPX 1.1 檔案內容（含踏頻 gpxtpx:cad 與心率 gpxtpx:hr） */
+/** 將單筆騎乘紀錄匯出成標準 GPX 1.1 檔案內容（含踏頻 gpxtpx:cad、心率 gpxtpx:hr 與功率 power） */
 export function buildGpxXml(ride: RideDetail): string {
   const esc = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -74,12 +74,13 @@ export function buildGpxXml(ride: RideDetail): string {
     .map((p: RoutePoint) => {
       const ele = p[2] !== null ? `<ele>${p[2]}</ele>` : ''
       const time = p[3] !== null ? `<time>${new Date(p[3]).toISOString()}</time>` : ''
+      const tpxParts: string[] = []
+      if (p[5] != null) tpxParts.push(`<gpxtpx:hr>${p[5]}</gpxtpx:hr>`)
+      if (p[4] != null) tpxParts.push(`<gpxtpx:cad>${p[4]}</gpxtpx:cad>`)
       const extParts: string[] = []
-      if (p[5] != null) extParts.push(`<gpxtpx:hr>${p[5]}</gpxtpx:hr>`)
-      if (p[4] != null) extParts.push(`<gpxtpx:cad>${p[4]}</gpxtpx:cad>`)
-      const ext = extParts.length
-        ? `<extensions><gpxtpx:TrackPointExtension>${extParts.join('')}</gpxtpx:TrackPointExtension></extensions>`
-        : ''
+      if (p[6] != null) extParts.push(`<power>${p[6]}</power>`)
+      if (tpxParts.length) extParts.push(`<gpxtpx:TrackPointExtension>${tpxParts.join('')}</gpxtpx:TrackPointExtension>`)
+      const ext = extParts.length ? `<extensions>${extParts.join('')}</extensions>` : ''
       return `      <trkpt lat="${p[0]}" lon="${p[1]}">${ele}${time}${ext}</trkpt>`
     })
     .join('\n')

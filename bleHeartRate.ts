@@ -1,15 +1,8 @@
 /**
  * 標準藍牙心率廣播感測器 (BLE Heart Rate Service, UUID 0x180D) 連線模組
- * 相容：Apple Watch 心率廣播 App（HeartCast / ECHO / BlueHeart 等）、
- *       Garmin / Coros / Amazfit 手錶心率廣播、Polar / Magene / Coospo 心率帶。
- *
- * GATT 規範：
- *   - Service 0x180D (heart_rate)
- *     - Characteristic 0x2A37 (heart_rate_measurement)
- *       - Byte 0 flags: bit0 = 0 → uint8 BPM at offset 1; bit0 = 1 → uint16 LE BPM at offset 1
- *   - Optional Service 0x180F (battery_service)
- *     - Characteristic 0x2A19 (battery_level): uint8 (0..100%)
+ * 相容：Apple Watch 心率廣播 App、Garmin / Coros / Amazfit 手錶心率廣播、Polar / Magene / Coospo 心率帶。
  */
+import { toDataView, dataViewToHex, tryGetAuthorizedDevice, type BleConnectTarget } from './bleStorage'
 
 const HR_SERVICE_UUID = '0000180d-0000-1000-8000-00805f9b34fb'
 const HR_MEASUREMENT_UUID = '00002a37-0000-1000-8000-00805f9b34fb'
@@ -35,7 +28,8 @@ async function getCharCompat(service: any, uuids: Array<string | number>) {
 export interface BleHeartRateCallbacks {
   onBpm: (bpm: number) => void
   onBattery?: (pct: number | null) => void
-  onStatus: (state: { connected: boolean; deviceName: string }) => void
+  onPacket?: (info: { packets: number; lastHex: string }) => void
+  onStatus: (state: { connected: boolean; deviceId: string; deviceName: string }) => void
   onError?: (msg: string) => void
 }
 
@@ -47,6 +41,7 @@ export class BleHeartRateClient {
   private device: any = null
   private char: any = null
   private lastSignalMs = 0
+  private packetCount = 0
   private staleTimer: ReturnType<typeof setInterval> | null = null
   private cb: BleHeartRateCallbacks
 
@@ -54,7 +49,7 @@ export class BleHeartRateClient {
     this.cb = cb
   }
 
-  async connect(): Promise<boolean> {
+  async connect(target?: BleConnectTarget): Promise<boolean> {
     if (!isWebBluetoothHrSupported()) {
       this.cb.onError?.('此瀏覽器不支援網頁藍牙。iPhone 請使用免費的 Bluefy 瀏覽器開啟本站；Android 請用 Chrome。')
       return false
@@ -62,22 +57,29 @@ export class BleHeartRateClient {
 
     try {
       const bt = (navigator as any).bluetooth
-      const device = await bt.requestDevice({
-        filters: [
-          { services: [HR_SERVICE_UUID] },
-          { namePrefix: 'HR' },
-          { namePrefix: 'H3' },
-          { namePrefix: 'H6' },
-          { namePrefix: 'H8' },
-          { namePrefix: 'Magene' },
-          { namePrefix: 'Polar' },
-          { namePrefix: 'Wahoo' },
-          { namePrefix: 'TICKR' },
-          { namePrefix: 'Garmin' },
-          { namePrefix: 'Coospo' },
-        ],
-        optionalServices: [HR_SERVICE_UUID, BATTERY_SERVICE_UUID],
-      })
+      let device = await tryGetAuthorizedDevice(target?.id)
+
+      if (!device) {
+        const filters = target?.rawName
+          ? [{ name: target.rawName }]
+          : [
+              { services: [HR_SERVICE_UUID] },
+              { namePrefix: 'HR' },
+              { namePrefix: 'H3' },
+              { namePrefix: 'H6' },
+              { namePrefix: 'H8' },
+              { namePrefix: 'Magene' },
+              { namePrefix: 'Polar' },
+              { namePrefix: 'Wahoo' },
+              { namePrefix: 'TICKR' },
+              { namePrefix: 'Garmin' },
+              { namePrefix: 'Coospo' },
+            ]
+        device = await bt.requestDevice({
+          filters,
+          optionalServices: [HR_SERVICE_UUID, BATTERY_SERVICE_UUID],
+        })
+      }
 
       this.device = device
       device.addEventListener('gattserverdisconnected', this.handleDisconnected)
@@ -87,6 +89,7 @@ export class BleHeartRateClient {
       const char = await getCharCompat(service, [HR_MEASUREMENT_UUID, 'heart_rate_measurement', 0x2a37])
       this.char = char
 
+      this.packetCount = 0
       this.lastSignalMs = Date.now()
       char.addEventListener('characteristicvaluechanged', this.handleMeasurement)
       await char.startNotifications()
@@ -94,8 +97,8 @@ export class BleHeartRateClient {
       try {
         const batSvc = await getServiceCompat(server, [BATTERY_SERVICE_UUID, 'battery_service', 0x180f])
         const batChar = await getCharCompat(batSvc, [BATTERY_LEVEL_UUID, 'battery_level', 0x2a19])
-        const batVal: DataView = await batChar.readValue()
-        if (batVal.byteLength >= 1) {
+        const batVal = toDataView(await batChar.readValue())
+        if (batVal && batVal.byteLength >= 1) {
           this.cb.onBattery?.(batVal.getUint8(0))
         }
       } catch {
@@ -103,7 +106,11 @@ export class BleHeartRateClient {
       }
 
       this.startStaleWatch()
-      this.cb.onStatus({ connected: true, deviceName: device.name || '心率感測器' })
+      this.cb.onStatus({
+        connected: true,
+        deviceId: device.id || '',
+        deviceName: device.name || '心率感測器',
+      })
       return true
     } catch (e: any) {
       if (e?.name === 'NotFoundError') return false
@@ -126,22 +133,23 @@ export class BleHeartRateClient {
       } catch {}
       this.device = null
     }
+    this.packetCount = 0
     this.cb.onBpm(0)
     this.cb.onBattery?.(null)
-    this.cb.onStatus({ connected: false, deviceName: '' })
+    this.cb.onStatus({ connected: false, deviceId: '', deviceName: '' })
   }
 
   private handleDisconnected = () => {
     this.stopStaleWatch()
+    this.packetCount = 0
     this.cb.onBpm(0)
     this.cb.onBattery?.(null)
-    this.cb.onStatus({ connected: false, deviceName: '' })
+    this.cb.onStatus({ connected: false, deviceId: '', deviceName: '' })
   }
 
   private startStaleWatch() {
     this.stopStaleWatch()
     this.staleTimer = setInterval(() => {
-      // 超過 8 秒完全沒收到心率封包時歸零提示
       if (Date.now() - this.lastSignalMs > 8000) {
         this.cb.onBpm(0)
       }
@@ -156,8 +164,11 @@ export class BleHeartRateClient {
   }
 
   private handleMeasurement = (event: any) => {
-    const dv: DataView | undefined = event?.target?.value
+    const dv = toDataView(event?.target?.value ?? this.char?.value)
     if (!dv || dv.byteLength < 2) return
+
+    this.packetCount += 1
+    this.cb.onPacket?.({ packets: this.packetCount, lastHex: dataViewToHex(dv) })
 
     const flags = dv.getUint8(0)
     const is16Bit = (flags & 0x01) !== 0
